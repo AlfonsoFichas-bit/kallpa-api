@@ -3,3 +3,10 @@ bin/
 kallpa.db
 .env*
 data/
+
+# Folders
+.idea
+.vscode
+.zed
+.agents
+openspec

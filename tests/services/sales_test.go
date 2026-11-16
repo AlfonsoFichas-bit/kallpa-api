@@ -51,7 +51,7 @@ func TestSalesService_CreateOrder(t *testing.T) {
 
 		// Mock Variant
 		variant := &domain.ProductVariant{
-			ID: 10,
+			ID:              10,
 			AdditionalPrice: decimal.NewFromFloat(5.0),
 			Product: &domain.Product{
 				ID: 100, StoreID: 1, BasePrice: decimal.NewFromFloat(10.0), Name: "Test Product",
@@ -74,7 +74,7 @@ func TestSalesService_CreateOrder(t *testing.T) {
 	t.Run("Idempotency Success", func(t *testing.T) {
 		key := "unique-key"
 		order := &domain.Order{
-			CustomerID: 20,
+			CustomerID:     20,
 			IdempotencyKey: &key,
 		}
 
@@ -182,8 +182,8 @@ func TestSalesService_RecalculateOrderTotal(t *testing.T) {
 
 	t.Run("Success", func(t *testing.T) {
 		order := &domain.Order{
-			ID: 1,
-			Subtotal: decimal.NewFromFloat(50.0),
+			ID:           1,
+			Subtotal:     decimal.NewFromFloat(50.0),
 			DeliveryCost: decimal.NewFromFloat(0.0),
 		}
 

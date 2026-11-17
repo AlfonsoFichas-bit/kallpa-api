@@ -22,11 +22,11 @@ func Load() *Config {
 	_ = godotenv.Load()
 
 	cfg := &Config{
-		DBName:       getEnv("DB_NAME", "kallpa.db"),
-		Port:         getEnv("PORT", "8080"),
-		LogLevel:     getEnv("LOG_LEVEL", "info"),
-		JWTSecret:    getEnv("JWT_SECRET", ""),
-		ServiceToken: getEnv("SERVICE_TOKEN", ""),
+		DBName:       GetEnv("DB_NAME", "kallpa.db"),
+		Port:         GetEnv("PORT", "8080"),
+		LogLevel:     GetEnv("LOG_LEVEL", "info"),
+		JWTSecret:    GetEnv("JWT_SECRET", ""),
+		ServiceToken: GetEnv("SERVICE_TOKEN", ""),
 	}
 
 	if cfg.JWTSecret == "" {
@@ -37,7 +37,8 @@ func Load() *Config {
 	return cfg
 }
 
-func getEnv(key, fallback string) string {
+// GetEnv returns the value of the environment variable key, or fallback if unset.
+func GetEnv(key, fallback string) string {
 	if value, exists := os.LookupEnv(key); exists {
 		return value
 	}

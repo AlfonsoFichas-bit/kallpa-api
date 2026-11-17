@@ -50,7 +50,7 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	}
 	e.Use(middleware.CORSWithConfig(corsConfig))
 
-	e.Use(slogMiddleware())
+	e.Use(SlogMiddleware())
 
 	// Basic routes
 	e.GET("/health", func(c *echo.Context) error {
@@ -139,7 +139,8 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	return e
 }
 
-func slogMiddleware() echo.MiddlewareFunc {
+// SlogMiddleware logs each request with method, uri, status, latency and request id.
+func SlogMiddleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			start := time.Now()

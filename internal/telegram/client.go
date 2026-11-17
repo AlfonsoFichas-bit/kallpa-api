@@ -16,17 +16,27 @@ type Client interface {
 
 type client struct {
 	httpClient *http.Client
+	baseURL    string
 }
 
 // NewClient creates a new Telegram Client.
 func NewClient() Client {
 	return &client{
 		httpClient: &http.Client{},
+		baseURL:    "https://api.telegram.org",
+	}
+}
+
+// NewClientWithBaseURL creates a Telegram Client pointing at a custom base URL (useful for tests).
+func NewClientWithBaseURL(baseURL string) Client {
+	return &client{
+		httpClient: &http.Client{},
+		baseURL:    baseURL,
 	}
 }
 
 func (c *client) SendMessage(ctx context.Context, botToken string, chatID int64, text string) error {
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", botToken)
+	url := fmt.Sprintf("%s/bot%s/sendMessage", c.baseURL, botToken)
 
 	payload := map[string]interface{}{
 		"chat_id": chatID,
@@ -54,7 +64,7 @@ func (c *client) SendMessage(ctx context.Context, botToken string, chatID int64,
 }
 
 func (c *client) GetFileURL(ctx context.Context, botToken, fileID string) (string, error) {
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/getFile?file_id=%s", botToken, fileID)
+	url := fmt.Sprintf("%s/bot%s/getFile?file_id=%s", c.baseURL, botToken, fileID)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
@@ -86,5 +96,5 @@ func (c *client) GetFileURL(ctx context.Context, botToken, fileID string) (strin
 		return "", fmt.Errorf("failed to get file path from telegram")
 	}
 
-	return fmt.Sprintf("https://api.telegram.org/file/bot%s/%s", botToken, result.Result.FilePath), nil
+	return fmt.Sprintf("%s/file/bot%s/%s", c.baseURL, botToken, result.Result.FilePath), nil
 }

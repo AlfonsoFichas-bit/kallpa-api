@@ -11,8 +11,8 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
-	httpapi "kallpa-api/internal/platform/http"
 	"kallpa-api/internal/config"
+	httpapi "kallpa-api/internal/platform/http"
 )
 
 // setupTestDB creates an in-memory SQLite database for testing

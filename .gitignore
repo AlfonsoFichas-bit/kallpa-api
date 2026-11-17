@@ -10,3 +10,14 @@ data/
 .zed
 .agents
 openspec
+
+# Binaries and test artifacts
+*.exe
+*.test
+services.test.exe
+
+# Coverage profiles (go test -cover output, root-level stray files)
+/coverage
+/handlers
+/integration
+/services

@@ -1,4 +1,4 @@
-package http
+package http_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
+	httpapi "kallpa-api/internal/platform/http"
 	"kallpa-api/internal/config"
 )
 
@@ -32,7 +33,7 @@ func testConfig() *config.Config {
 
 func TestRouter_Health(t *testing.T) {
 	db := setupTestDB(t)
-	e := NewRouter(db, testConfig())
+	e := httpapi.NewRouter(db, testConfig())
 
 	t.Run("returns 200 OK", func(t *testing.T) {
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/health", http.NoBody)
@@ -50,7 +51,7 @@ func TestRouter_Health(t *testing.T) {
 func TestRouter_Ready(t *testing.T) {
 	t.Run("returns 200 OK with valid database", func(t *testing.T) {
 		db := setupTestDB(t)
-		e := NewRouter(db, testConfig())
+		e := httpapi.NewRouter(db, testConfig())
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/ready", http.NoBody)
 		rec := httptest.NewRecorder()
@@ -73,7 +74,7 @@ func TestRouter_Ready(t *testing.T) {
 		assert.NoError(t, err)
 		_ = sqlDB.Close() // Ignore error in test cleanup
 
-		e := NewRouter(db, testConfig())
+		e := httpapi.NewRouter(db, testConfig())
 
 		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/ready", http.NoBody)
 		rec := httptest.NewRecorder()

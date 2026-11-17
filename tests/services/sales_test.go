@@ -366,3 +366,48 @@ func TestSalesService_RecalculateOrderTotal(t *testing.T) {
 		assert.Equal(t, "db error", err.Error())
 	})
 }
+
+func TestSalesService_CreateOrder_Totals(t *testing.T) {
+	mockRepo := new(MockOrderRepository)
+	mockInvRepo := new(MockProductRepository)
+	mockCustRepo := new(MockCustomerRepository)
+	svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+	vid1 := int64(1)
+	vid2 := int64(2)
+	order := &domain.Order{
+		CustomerID: 20,
+		Items: []domain.OrderItem{
+			{ProductVariantID: &vid1, Quantity: 2}, // Price will be 10 + 0 = 10
+			{ProductVariantID: &vid2, Quantity: 1}, // Price will be 10 + 5 = 15
+		},
+		DeliveryCost: decimal.NewFromInt(10),
+	}
+
+	mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(&domain.Customer{ID: 20, StoreID: 1}, nil).Once()
+
+	mockInvRepo.On("GetVariantByID", mock.Anything, int64(1)).Return(&domain.ProductVariant{
+		ID:              1,
+		ProductID:       1,
+		Product:         &domain.Product{ID: 1, StoreID: 1, BasePrice: decimal.NewFromInt(10)},
+		AdditionalPrice: decimal.NewFromInt(0),
+	}, nil).Once()
+	mockInvRepo.On("GetVariantByID", mock.Anything, int64(2)).Return(&domain.ProductVariant{
+		ID:              2,
+		ProductID:       1,
+		Product:         &domain.Product{ID: 1, StoreID: 1, BasePrice: decimal.NewFromInt(10)},
+		AdditionalPrice: decimal.NewFromInt(5),
+	}, nil).Once()
+
+	mockRepo.On("CreateOrder", mock.Anything, mock.AnythingOfType("*domain.Order")).Return(nil).Once()
+
+	created, err := svc.CreateOrder(context.Background(), 1, order)
+	assert.NoError(t, err)
+	assert.NotNil(t, created)
+
+	expectedSubtotal := decimal.NewFromInt(35) // (2*10) + (1*15) = 20 + 15 = 35
+	expectedTotal := decimal.NewFromInt(45)    // 35 + 10 = 45
+
+	assert.True(t, created.Subtotal.Equal(expectedSubtotal), "expected subtotal %s, got %s", expectedSubtotal, created.Subtotal)
+	assert.True(t, created.Total.Equal(expectedTotal), "expected total %s, got %s", expectedTotal, created.Total)
+}

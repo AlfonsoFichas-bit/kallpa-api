@@ -18,6 +18,11 @@ Variables de entorno (o `.env`):
 | `LOG_LEVEL` | `info` | Nivel de log (debug/info/warn/error) |
 | `JWT_SECRET` | `secret` (dev) | Secreto para firmar JWT |
 | `SERVICE_TOKEN` | `` | Token de servicio para bot interno |
+| `READ_TIMEOUT` | `15s` | Timeout de lectura del servidor |
+| `WRITE_TIMEOUT` | `15s` | Timeout de escritura del servidor |
+| `IDLE_TIMEOUT` | `60s` | Timeout de conexión inactiva |
+| `RATE_LIMIT_REQUESTS` | `100` | Máximo de requests por ventana |
+| `RATE_LIMIT_WINDOW` | `1m` | Ventana de rate limiting |
 
 ## Ejecución
 

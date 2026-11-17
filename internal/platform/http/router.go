@@ -50,6 +50,15 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	}
 	e.Use(middleware.CORSWithConfig(corsConfig))
 
+	e.Use(SecurityHeadersMiddleware())
+
+	// Rate limiting middleware
+	rateLimitConfig := RateLimiterConfig{
+		Requests: cfg.RateLimitRequests,
+		Window:   cfg.RateLimitWindow,
+	}
+	e.Use(RateLimiterMiddleware(rateLimitConfig))
+
 	e.Use(SlogMiddleware())
 
 	// Basic routes

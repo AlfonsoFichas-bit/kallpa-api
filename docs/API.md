@@ -454,6 +454,54 @@ Configuración actual del servidor:
 - `AllowOrigins`: `*`
 - `AllowMethods`: `GET`, `PUT`, `POST`, `DELETE`
 
+## Timeouts del servidor
+
+El servidor HTTP está configurado con los siguientes timeouts para proteger contra conexiones lentas y ataques de denegación de servicio:
+
+- **ReadTimeout**: 15s (configurable via `READ_TIMEOUT`) - Tiempo máximo para leer la request completa (headers + body).
+- **WriteTimeout**: 15s (configurable via `WRITE_TIMEOUT`) - Tiempo máximo para escribir la response.
+- **IdleTimeout**: 60s (configurable via `IDLE_TIMEOUT`) - Tiempo máximo para conexiones keep-alive inactivas.
+- **ReadHeaderTimeout**: 10s (fijo) - Tiempo máximo para leer solo los headers.
+
+Estos valores pueden ajustarse mediante variables de entorno:
+```
+READ_TIMEOUT=15s
+WRITE_TIMEOUT=15s
+IDLE_TIMEOUT=60s
+```
+
+## Security Headers
+
+Todas las respuestas HTTP incluyen los siguientes headers de seguridad para proteger contra ataques comunes:
+
+| Header | Valor | Descripción |
+|---|---|---|
+| `X-Frame-Options` | `DENY` | Previene clickjacking - la página no puede ser embebida en iframes |
+| `X-Content-Type-Options` | `nosniff` | Previene MIME-sniffing - el navegador respeta el Content-Type declarado |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | HSTS - fuerza HTTPS por 1 año (solo en conexiones HTTPS) |
+
+El header `Strict-Transport-Security` solo se agrega cuando la request llega via HTTPS (verificado por `X-Forwarded-Proto: https` o esquema HTTPS en la URL).
+
+## Rate Limiting
+
+Todas las respuestas incluyen headers de rate limiting:
+
+| Header | Descripción |
+|---|---|
+| `X-RateLimit-Limit` | Máximo de requests por ventana |
+| `X-RateLimit-Remaining` | Requests restantes en la ventana actual |
+| `X-RateLimit-Reset` | Timestamp Unix de fin de ventana |
+| `Retry-After` | Segundos a esperar (solo en 429) |
+
+**Límite por defecto:** 100 requests por minuto por IP (configurable via `RATE_LIMIT_REQUESTS` y `RATE_LIMIT_WINDOW`).
+
+**Response 429:**
+```json
+{ "message": "rate limit exceeded" }
+```
+
+---
+
 ## Seguridad del webhook de Telegram
 
 - Endpoint público: `POST /v1/webhook/telegram/:token`

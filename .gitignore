@@ -21,3 +21,4 @@ services.test.exe
 /handlers
 /integration
 /services
+*.out

@@ -68,6 +68,30 @@ func TestSalesHandler_ListOrders(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	})
+
+	t.Run("internal_server_error", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders?status=PENDING", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("ListOrders", mock.Anything, storeID, "PENDING").Return(nil, errors.New("db error"))
+
+		err := handler.ListOrders(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error fetching orders", res["message"])
+	})
 }
 
 func TestSalesHandler_CreateOrder(t *testing.T) {
@@ -87,10 +111,6 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
-		c.SetPath("/orders/:id")
-		c.SetPath("/orders/:id")
-		c.SetPath("/orders/:id/status")
-		c.SetPath("/orders/:id/status")
 
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
@@ -129,14 +149,6 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
 
-		// Setup param in Echo context
-
-		// Setup param in Echo context
-
-		// Setup param in Echo context
-
-		// Setup param in Echo context
-
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
@@ -167,14 +179,130 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		// Since we didn't inject the actual custom validator in this mock setup (unlike auth_test.go),
-		// echo binds the struct but might pass validation if custom validator is not set for Echo,
-		// thus calling the mock. We will just use mock.Anything and ensure we get Bad Request or Internal Server Error.
-		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("validation failed")) // Catch-all
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("validation failed"))
 
 		err := handler.CreateOrder(c)
 		assert.NoError(t, err)
 		assert.NotEqual(t, http.StatusCreated, rec.Code)
+	})
+
+	t.Run("unauthorized_no_store_context", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.CreateOrderRequest{
+			CustomerID: 10,
+			Items: []sales.CreateOrderItem{
+				{ProductVariantID: 5, Quantity: 2},
+			},
+		}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/orders", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		// No store ID in context
+
+		err := handler.CreateOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("customer_not_found", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.CreateOrderRequest{
+			CustomerID: 999,
+			Items: []sales.CreateOrderItem{
+				{ProductVariantID: 5, Quantity: 2},
+			},
+		}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/orders", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("customer 999 not found for this store"))
+
+		err := handler.CreateOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error creating order", res["message"])
+	})
+
+	t.Run("variant_not_found", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.CreateOrderRequest{
+			CustomerID: 10,
+			Items: []sales.CreateOrderItem{
+				{ProductVariantID: 999, Quantity: 2},
+			},
+		}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/orders", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("variant 999 not found"))
+
+		err := handler.CreateOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error creating order", res["message"])
+	})
+
+	t.Run("internal_server_error", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.CreateOrderRequest{
+			CustomerID: 10,
+			Items: []sales.CreateOrderItem{
+				{ProductVariantID: 5, Quantity: 2},
+			},
+		}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/orders", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("db error"))
+
+		err := handler.CreateOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error creating order", res["message"])
 	})
 }
 
@@ -187,7 +315,6 @@ func TestSalesHandler_GetOrder(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/orders/1", nil)
 		rec := httptest.NewRecorder()
 		c := e.NewContext(req, rec)
-		// For Echo v5 path parameters in testing, we use SetPath and populate manually or just setup a group
 		e.GET("/orders/:id", handler.GetOrder)
 		e.Router().Route(c)
 
@@ -223,11 +350,78 @@ func TestSalesHandler_GetOrder(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("GetOrder", mock.Anything, storeID, int64(999)).Return(nil, nil) // Returning nil order means not found
+		mockService.On("GetOrder", mock.Anything, storeID, int64(999)).Return(nil, nil)
 
 		err := handler.GetOrder(c)
 		assert.NoError(t, err)
 		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("unauthorized_no_store_context", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders/1", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.GET("/orders/:id", handler.GetOrder)
+		e.Router().Route(c)
+		// No store ID in context
+
+		err := handler.GetOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("invalid_order_id", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders/invalid", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.GET("/orders/:id", handler.GetOrder)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := handler.GetOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "invalid order id", res["message"])
+	})
+
+	t.Run("internal_server_error", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		req := httptest.NewRequest(http.MethodGet, "/orders/1", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.GET("/orders/:id", handler.GetOrder)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("GetOrder", mock.Anything, storeID, int64(1)).Return(nil, errors.New("db error"))
+
+		err := handler.GetOrder(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error fetching order", res["message"])
 	})
 }
 
@@ -280,5 +474,132 @@ func TestSalesHandler_UpdateOrderStatus(t *testing.T) {
 		err := handler.UpdateOrderStatus(c)
 		assert.NoError(t, err)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("unauthorized_no_store_context", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.UpdateOrderStatusRequest{Status: string(domain.OrderStatusDelivered)}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPatch, "/orders/1/status", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/orders/:id/status", handler.UpdateOrderStatus)
+		e.Router().Route(c)
+		// No store ID in context
+
+		err := handler.UpdateOrderStatus(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	})
+
+	t.Run("invalid_order_id", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.UpdateOrderStatusRequest{Status: string(domain.OrderStatusDelivered)}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPatch, "/orders/invalid/status", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/orders/:id/status", handler.UpdateOrderStatus)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := handler.UpdateOrderStatus(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "invalid order id", res["message"])
+	})
+
+	t.Run("validation_failed", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.UpdateOrderStatusRequest{Status: ""} // Missing status
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPatch, "/orders/1/status", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/orders/:id/status", handler.UpdateOrderStatus)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := handler.UpdateOrderStatus(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("order_not_found", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.UpdateOrderStatusRequest{Status: string(domain.OrderStatusDelivered)}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPatch, "/orders/999/status", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/orders/:id/status", handler.UpdateOrderStatus)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("UpdateOrderStatus", mock.Anything, storeID, int64(999), domain.OrderStatusDelivered).Return(errors.New("order not found"))
+
+		err := handler.UpdateOrderStatus(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error updating status", res["message"])
+	})
+
+	t.Run("internal_server_error", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockSalesService)
+		handler := sales.NewSalesHandler(mockService)
+
+		reqBody := sales.UpdateOrderStatusRequest{Status: string(domain.OrderStatusDelivered)}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPatch, "/orders/1/status", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/orders/:id/status", handler.UpdateOrderStatus)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("UpdateOrderStatus", mock.Anything, storeID, int64(1), domain.OrderStatusDelivered).Return(errors.New("db error"))
+
+		err := handler.UpdateOrderStatus(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "error updating status", res["message"])
 	})
 }

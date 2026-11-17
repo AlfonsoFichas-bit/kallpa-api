@@ -82,6 +82,25 @@ func TestShippingService_AssignZoneToOrder(t *testing.T) {
 		err := svc.AssignZoneToOrder(context.Background(), 1, 2, 10)
 		assert.ErrorIs(t, err, shipping.ErrZoneNotFound)
 	})
+
+	t.Run("Repository Error on GetByID", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(nil, errors.New("db error")).Once()
+
+		err := svc.AssignZoneToOrder(context.Background(), 1, 2, 10)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+	})
+
+	t.Run("Sales Service Error on RecalculateOrderTotal", func(t *testing.T) {
+		zone := &domain.DeliveryZone{ID: 10, IsActive: true, Price: decimal.NewFromFloat(20.5)}
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(zone, nil).Once()
+
+		mockSales.On("RecalculateOrderTotal", mock.Anything, int64(1), int64(2), mock.AnythingOfType("decimal.Decimal")).Return(errors.New("sales service error")).Once()
+
+		err := svc.AssignZoneToOrder(context.Background(), 1, 2, 10)
+		assert.Error(t, err)
+		assert.Equal(t, "sales service error", err.Error())
+	})
 }
 
 func TestShippingService_CreateZone(t *testing.T) {
@@ -97,6 +116,15 @@ func TestShippingService_CreateZone(t *testing.T) {
 		assert.NotNil(t, zone)
 		assert.Equal(t, "North", zone.Name)
 		assert.True(t, zone.IsActive)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("CreateZone", mock.Anything, mock.AnythingOfType("*domain.DeliveryZone")).Return(errors.New("db error")).Once()
+
+		zone, err := svc.CreateZone(context.Background(), 1, "North", decimal.NewFromFloat(15.0))
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, zone)
 	})
 }
 
@@ -117,5 +145,13 @@ func TestShippingService_DeleteZone(t *testing.T) {
 
 		err := svc.DeleteZone(context.Background(), 1, 2)
 		assert.ErrorIs(t, err, shipping.ErrZoneNotFound)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("DeleteZone", mock.Anything, int64(1), int64(2)).Return(errors.New("db error")).Once()
+
+		err := svc.DeleteZone(context.Background(), 1, 2)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
 	})
 }

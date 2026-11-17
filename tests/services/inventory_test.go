@@ -52,6 +52,23 @@ func TestInventoryService_GetProduct(t *testing.T) {
 		assert.NotNil(t, product)
 		assert.Equal(t, "Shoes", product.Name)
 	})
+
+	t.Run("Not Found", func(t *testing.T) {
+		mockRepo.On("GetProductByID", mock.Anything, int64(1), int64(99)).Return(nil, nil).Once()
+
+		product, err := svc.GetProduct(context.Background(), 1, 99)
+		assert.NoError(t, err) // Repo returns nil, not error
+		assert.Nil(t, product)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("GetProductByID", mock.Anything, int64(1), int64(1)).Return(nil, errors.New("db error")).Once()
+
+		product, err := svc.GetProduct(context.Background(), 1, 1)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, product)
+	})
 }
 
 func TestInventoryService_AdjustStock(t *testing.T) {
@@ -114,6 +131,15 @@ func TestInventoryService_GetLowStock(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Len(t, variants, 1)
 	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("LowStockQuery", mock.Anything, int64(1), 5).Return(nil, errors.New("db error")).Once()
+
+		variants, err := svc.GetLowStock(context.Background(), 1, 5)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, variants)
+	})
 }
 
 func TestInventoryService_ToggleProductStatus(t *testing.T) {
@@ -125,5 +151,13 @@ func TestInventoryService_ToggleProductStatus(t *testing.T) {
 
 		err := svc.ToggleProductStatus(context.Background(), 1, 1)
 		assert.NoError(t, err)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("ToggleProductStatus", mock.Anything, int64(1), int64(1)).Return(errors.New("db error")).Once()
+
+		err := svc.ToggleProductStatus(context.Background(), 1, 1)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
 	})
 }

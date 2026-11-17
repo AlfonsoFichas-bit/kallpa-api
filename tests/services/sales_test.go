@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/shopspring/decimal"
@@ -28,6 +29,15 @@ func TestSalesService_ListOrders(t *testing.T) {
 		orders, err := svc.ListOrders(context.Background(), 1, string(domain.OrderStatusPaid))
 		assert.NoError(t, err)
 		assert.Len(t, orders, 1)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("ListOrders", mock.Anything, int64(1), string(domain.OrderStatusPaid)).Return(nil, errors.New("db error")).Once()
+
+		orders, err := svc.ListOrders(context.Background(), 1, string(domain.OrderStatusPaid))
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, orders)
 	})
 }
 
@@ -124,6 +134,100 @@ func TestSalesService_CreateOrder(t *testing.T) {
 		assert.ErrorContains(t, err, "does not belong to this store")
 		assert.Nil(t, createdOrder)
 	})
+
+	t.Run("Repository Error on FindByIdempotencyKey", func(t *testing.T) {
+		key := "unique-key"
+		order := &domain.Order{
+			CustomerID:     20,
+			IdempotencyKey: &key,
+		}
+
+		mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(&domain.Customer{ID: 20, StoreID: 1}, nil).Once()
+		mockRepo.On("FindByIdempotencyKey", mock.Anything, int64(1), key).Return(nil, errors.New("db error")).Once()
+
+		createdOrder, err := svc.CreateOrder(context.Background(), 1, order)
+
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, createdOrder)
+	})
+
+	t.Run("Repository Error on CreateOrder", func(t *testing.T) {
+		variantID := int64(10)
+		order := &domain.Order{
+			CustomerID: 20,
+			Items: []domain.OrderItem{
+				{ProductVariantID: &variantID, Quantity: 2},
+			},
+		}
+
+		mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(&domain.Customer{ID: 20, StoreID: 1}, nil).Once()
+
+		variant := &domain.ProductVariant{
+			ID:              10,
+			AdditionalPrice: decimal.NewFromFloat(5.0),
+			Product: &domain.Product{
+				ID: 100, StoreID: 1, BasePrice: decimal.NewFromFloat(10.0), Name: "Test Product",
+			},
+		}
+		mockInvRepo.On("GetVariantByID", mock.Anything, int64(10)).Return(variant, nil).Once()
+
+		mockRepo.On("CreateOrder", mock.Anything, mock.AnythingOfType("*domain.Order")).Return(errors.New("db error")).Once()
+
+		createdOrder, err := svc.CreateOrder(context.Background(), 1, order)
+
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, createdOrder)
+	})
+
+	t.Run("Variant Not Found", func(t *testing.T) {
+		variantID := int64(10)
+		order := &domain.Order{
+			CustomerID: 20,
+			Items: []domain.OrderItem{
+				{ProductVariantID: &variantID, Quantity: 2},
+			},
+		}
+
+		mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(&domain.Customer{ID: 20, StoreID: 1}, nil).Once()
+		mockInvRepo.On("GetVariantByID", mock.Anything, int64(10)).Return(nil, nil).Once()
+
+		createdOrder, err := svc.CreateOrder(context.Background(), 1, order)
+
+		assert.ErrorContains(t, err, "variant 10 not found")
+		assert.Nil(t, createdOrder)
+	})
+
+	t.Run("Customer Repository Error", func(t *testing.T) {
+		order := &domain.Order{CustomerID: 20}
+		mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(nil, errors.New("db error")).Once()
+
+		createdOrder, err := svc.CreateOrder(context.Background(), 1, order)
+
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, createdOrder)
+	})
+
+	t.Run("Inventory Repository Error on GetVariantByID", func(t *testing.T) {
+		variantID := int64(10)
+		order := &domain.Order{
+			CustomerID: 20,
+			Items: []domain.OrderItem{
+				{ProductVariantID: &variantID, Quantity: 2},
+			},
+		}
+
+		mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(20)).Return(&domain.Customer{ID: 20, StoreID: 1}, nil).Once()
+		mockInvRepo.On("GetVariantByID", mock.Anything, int64(10)).Return(nil, errors.New("db error")).Once()
+
+		createdOrder, err := svc.CreateOrder(context.Background(), 1, order)
+
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, createdOrder)
+	})
 }
 
 func TestSalesService_GetOrder(t *testing.T) {
@@ -139,6 +243,23 @@ func TestSalesService_GetOrder(t *testing.T) {
 		order, err := svc.GetOrder(context.Background(), 1, 1)
 		assert.NoError(t, err)
 		assert.Equal(t, int64(1), order.ID)
+	})
+
+	t.Run("Not Found", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(99)).Return(nil, nil).Once()
+
+		order, err := svc.GetOrder(context.Background(), 1, 99)
+		assert.NoError(t, err) // Repo returns nil, not error
+		assert.Nil(t, order)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(nil, errors.New("db error")).Once()
+
+		order, err := svc.GetOrder(context.Background(), 1, 1)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+		assert.Nil(t, order)
 	})
 }
 
@@ -172,6 +293,24 @@ func TestSalesService_UpdateOrderStatus(t *testing.T) {
 		err := svc.UpdateOrderStatus(context.Background(), 1, 1, domain.OrderStatusPendingPayment)
 		assert.ErrorContains(t, err, "order not found")
 	})
+
+	t.Run("Repository Error on GetByID", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(nil, errors.New("db error")).Once()
+
+		err := svc.UpdateOrderStatus(context.Background(), 1, 1, domain.OrderStatusPendingPayment)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+	})
+
+	t.Run("Repository Error on UpdateStatus", func(t *testing.T) {
+		order := &domain.Order{ID: 1, Status: domain.OrderStatusDraft}
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(order, nil).Once()
+		mockRepo.On("UpdateStatus", mock.Anything, int64(1), int64(1), domain.OrderStatusPendingPayment).Return(errors.New("db error")).Once()
+
+		err := svc.UpdateOrderStatus(context.Background(), 1, 1, domain.OrderStatusPendingPayment)
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+	})
 }
 
 func TestSalesService_RecalculateOrderTotal(t *testing.T) {
@@ -202,5 +341,28 @@ func TestSalesService_RecalculateOrderTotal(t *testing.T) {
 
 		err := svc.RecalculateOrderTotal(context.Background(), 1, 1, decimal.NewFromFloat(15.0))
 		assert.ErrorContains(t, err, "order not found")
+	})
+
+	t.Run("Repository Error on GetByID", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(nil, errors.New("db error")).Once()
+
+		err := svc.RecalculateOrderTotal(context.Background(), 1, 1, decimal.NewFromFloat(15.0))
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
+	})
+
+	t.Run("Repository Error on Update", func(t *testing.T) {
+		order := &domain.Order{
+			ID:           1,
+			Subtotal:     decimal.NewFromFloat(50.0),
+			DeliveryCost: decimal.NewFromFloat(0.0),
+		}
+
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(order, nil).Once()
+		mockRepo.On("Update", mock.Anything, mock.AnythingOfType("*domain.Order")).Return(errors.New("db error")).Once()
+
+		err := svc.RecalculateOrderTotal(context.Background(), 1, 1, decimal.NewFromFloat(15.0))
+		assert.Error(t, err)
+		assert.Equal(t, "db error", err.Error())
 	})
 }

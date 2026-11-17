@@ -1,0 +1,102 @@
+package services_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+
+	"kallpa-api/internal/domain"
+	"kallpa-api/internal/stores"
+)
+
+func TestStoreService_GetStoreInfo(t *testing.T) {
+	mockRepo := new(MockStoreRepository)
+	svc := stores.NewService(mockRepo)
+
+	t.Run("Success", func(t *testing.T) {
+		expectedStore := &domain.Store{
+			ID:   1,
+			Name: "Test Store",
+		}
+
+		mockRepo.On("GetByID", mock.Anything, int64(1)).Return(expectedStore, nil).Once()
+
+		store, err := svc.GetStoreInfo(context.Background(), 1)
+		assert.NoError(t, err)
+		assert.NotNil(t, store)
+		assert.Equal(t, "Test Store", store.Name)
+		assert.Equal(t, int64(1), store.ID)
+
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(1)).Return(nil, errors.New("db error")).Once()
+
+		store, err := svc.GetStoreInfo(context.Background(), 1)
+		assert.Error(t, err)
+		assert.Nil(t, store)
+		assert.Contains(t, err.Error(), "db error")
+
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Store Not Found", func(t *testing.T) {
+		mockRepo.On("GetByID", mock.Anything, int64(999)).Return(nil, nil).Once()
+
+		store, err := svc.GetStoreInfo(context.Background(), 999)
+		assert.Error(t, err)
+		assert.Nil(t, store)
+		assert.Contains(t, err.Error(), "store not found")
+
+		mockRepo.AssertExpectations(t)
+	})
+}
+
+func TestStoreService_ListActiveStores(t *testing.T) {
+	mockRepo := new(MockStoreRepository)
+	svc := stores.NewService(mockRepo)
+
+	t.Run("Success", func(t *testing.T) {
+		expectedStores := []domain.Store{
+			{ID: 1, Name: "Store 1"},
+			{ID: 2, Name: "Store 2"},
+		}
+
+		mockRepo.On("ListAll", mock.Anything).Return(expectedStores, nil).Once()
+
+		storesList, err := svc.ListActiveStores(context.Background())
+		assert.NoError(t, err)
+		assert.NotNil(t, storesList)
+		assert.Len(t, storesList, 2)
+		assert.Equal(t, "Store 1", storesList[0].Name)
+		assert.Equal(t, "Store 2", storesList[1].Name)
+
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("ListAll", mock.Anything).Return(nil, errors.New("db error")).Once()
+
+		storesList, err := svc.ListActiveStores(context.Background())
+		assert.Error(t, err)
+		assert.Nil(t, storesList)
+		assert.Contains(t, err.Error(), "db error")
+
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Empty List", func(t *testing.T) {
+		mockRepo.On("ListAll", mock.Anything).Return([]domain.Store{}, nil).Once()
+
+		storesList, err := svc.ListActiveStores(context.Background())
+		assert.NoError(t, err)
+		assert.NotNil(t, storesList)
+		assert.Len(t, storesList, 0)
+
+		mockRepo.AssertExpectations(t)
+	})
+}

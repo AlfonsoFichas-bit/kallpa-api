@@ -136,6 +136,7 @@ func (d *DummyProvider) ProcessPrompt(_ context.Context, input *PromptInput) (*P
 
 	intent := "unknown"
 	reply := "Entiendo, gracias por tu mensaje."
+	var orderItems []RequestedOrderItem
 
 	switch input.UserMessage {
 	case "Quiero 2 bolsas de quinua":
@@ -144,15 +145,42 @@ func (d *DummyProvider) ProcessPrompt(_ context.Context, input *PromptInput) (*P
 	case "Si":
 		intent = "confirm_order"
 		reply = "Pedido confirmado. Tu total es 100."
+		sku := extractFirstCatalogSKU(input.ProductCatalogContext)
+		orderItems = []RequestedOrderItem{
+			{
+				SKU:         sku,
+				ProductName: "Quinoa",
+				Quantity:    1,
+			},
+		}
 	}
 
 	return &ProcessResult{
 		Reply:        reply,
 		RawResponse:  reply,
 		Intent:       intent,
+		OrderItems:   orderItems,
 		InputTokens:  10,
 		OutputTokens: 20,
 		ModelUsed:    "dummy-v1",
 		Score:        0.9,
 	}, nil
+}
+
+func extractFirstCatalogSKU(catalogContext string) string {
+	const marker = "[CÓDIGO: "
+	idx := strings.Index(catalogContext, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := catalogContext[idx+len(marker):]
+	end := strings.IndexByte(rest, ']')
+	if end <= 0 {
+		return ""
+	}
+	sku := strings.TrimSpace(rest[:end])
+	if sku == "" || strings.EqualFold(sku, "N/A") {
+		return ""
+	}
+	return sku
 }

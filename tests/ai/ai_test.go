@@ -41,6 +41,24 @@ func TestDummyProviderProcessMessage(t *testing.T) {
 			if result.Intent != tt.expectedIntent {
 				t.Errorf("Expected intent %q, got %q", tt.expectedIntent, result.Intent)
 			}
+			if tt.expectedIntent == "confirm_order" && len(result.OrderItems) != 1 {
+				t.Errorf("Expected 1 deterministic OrderItem for confirm_order, got %d", len(result.OrderItems))
+			}
 		})
 	}
+
+	t.Run("extracts first catalog SKU on confirm_order when catalog context is provided", func(t *testing.T) {
+		provider := ai.NewDummyProvider()
+		res, err := provider.ProcessPrompt(context.Background(), &ai.PromptInput{
+			StoreID:               1,
+			ProductCatalogContext: "Producto: Test Quinoa\n  - [CÓDIGO: SKU-1] | Stock: 10 unidades",
+			UserMessage:           "Si",
+		})
+		if err != nil {
+			t.Fatalf("ProcessPrompt failed: %v", err)
+		}
+		if len(res.OrderItems) != 1 || res.OrderItems[0].SKU != "SKU-1" {
+			t.Errorf("Expected OrderItem SKU 'SKU-1', got %+v", res.OrderItems)
+		}
+	})
 }

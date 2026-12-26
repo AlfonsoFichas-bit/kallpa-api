@@ -9,18 +9,18 @@ import (
 	"kallpa-api/internal/domain"
 )
 
-// PGRepository implements Repository via GORM.
-type PGRepository struct {
+// GormRepository implements Repository via GORM.
+type GormRepository struct {
 	db *gorm.DB
 }
 
 // NewRepository creates a new chat repository instance.
-func NewRepository(db *gorm.DB) *PGRepository {
-	return &PGRepository{db: db}
+func NewRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
 }
 
 // GetActiveSession retrieves the most recent active chat session for a customer in a store.
-func (r *PGRepository) GetActiveSession(ctx context.Context, storeID, customerID int64) (*domain.ChatSession, error) {
+func (r *GormRepository) GetActiveSession(ctx context.Context, storeID, customerID int64) (*domain.ChatSession, error) {
 	var session domain.ChatSession
 	err := r.db.WithContext(ctx).
 		Where("store_id = ? AND customer_id = ? AND is_active = ?", storeID, customerID, true).
@@ -37,12 +37,12 @@ func (r *PGRepository) GetActiveSession(ctx context.Context, storeID, customerID
 }
 
 // UpsertSession creates or updates a chat session.
-func (r *PGRepository) UpsertSession(ctx context.Context, session *domain.ChatSession) error {
+func (r *GormRepository) UpsertSession(ctx context.Context, session *domain.ChatSession) error {
 	return r.db.WithContext(ctx).Save(session).Error
 }
 
 // DeactivateActiveSessions marks all active sessions for a store customer as inactive in a single query.
-func (r *PGRepository) DeactivateActiveSessions(ctx context.Context, storeID, customerID int64) error {
+func (r *GormRepository) DeactivateActiveSessions(ctx context.Context, storeID, customerID int64) error {
 	return r.db.WithContext(ctx).
 		Model(&domain.ChatSession{}).
 		Where("store_id = ? AND customer_id = ? AND is_active = ?", storeID, customerID, true).
@@ -50,12 +50,12 @@ func (r *PGRepository) DeactivateActiveSessions(ctx context.Context, storeID, cu
 }
 
 // CreateLog saves an AI log entry.
-func (r *PGRepository) CreateLog(ctx context.Context, log *domain.AiLog) error {
+func (r *GormRepository) CreateLog(ctx context.Context, log *domain.AiLog) error {
 	return r.db.WithContext(ctx).Create(log).Error
 }
 
 // ListRecentLogs fetches the last N AI interaction logs for a chat session ordered chronologically (oldest to newest).
-func (r *PGRepository) ListRecentLogs(ctx context.Context, sessionID int64, limit int) ([]domain.AiLog, error) {
+func (r *GormRepository) ListRecentLogs(ctx context.Context, sessionID int64, limit int) ([]domain.AiLog, error) {
 	if limit <= 0 {
 		limit = DefaultHistoryLimit
 	}

@@ -43,7 +43,7 @@ const (
 // Order represents a customer's purchase.
 type Order struct {
 	ID            int64          `json:"id" gorm:"primaryKey;autoIncrement"`
-	StoreID       int64          `json:"store_id" gorm:"index"`
+	StoreID       int64          `json:"store_id" gorm:"index;uniqueIndex:idx_orders_store_idempotency"`
 	CustomerID    int64          `json:"customer_id" gorm:"index"`
 	Status        OrderStatus    `json:"status" gorm:"type:varchar(50);default:'draft'"`
 	PaymentMethod *PaymentMethod `json:"payment_method" gorm:"type:varchar(50)"`
@@ -58,7 +58,7 @@ type Order struct {
 	PaymentProofURL *string `json:"payment_proof_url" gorm:"type:text"`
 	Notes           *string `json:"notes" gorm:"type:text"`
 
-	IdempotencyKey *string `json:"idempotency_key" gorm:"type:varchar(255);uniqueIndex"`
+	IdempotencyKey *string `json:"idempotency_key" gorm:"type:varchar(255);uniqueIndex:idx_orders_store_idempotency"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

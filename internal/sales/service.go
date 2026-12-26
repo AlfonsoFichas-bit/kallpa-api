@@ -3,13 +3,11 @@ package sales
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/shopspring/decimal"
 
-	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
 	"kallpa-api/internal/inventory"
 )
@@ -17,11 +15,27 @@ import (
 const pickupShippingAddress = "Recojo en Tienda"
 
 var (
+	// ErrOrderNotFound indicates the requested order does not exist or does not belong to the store.
+	ErrOrderNotFound = domain.NewNotFound("order not found")
+	// ErrCustomerNotFound indicates the referenced customer does not exist in the store.
+	ErrCustomerNotFound = domain.NewNotFound("customer not found")
+	// ErrVariantNotFound indicates a referenced product variant does not exist or does not belong to the store.
+	ErrVariantNotFound = domain.NewNotFound("variant not found")
 	// ErrInvalidStatusTransition occurs when attempting an illegal order status change.
-	ErrInvalidStatusTransition = errors.New("invalid status transition")
+	ErrInvalidStatusTransition = domain.NewValidation("invalid status transition")
 	// ErrNoPendingOrder occurs when confirming a payment receipt for a customer without any open order.
-	ErrNoPendingOrder = errors.New("no pending order found for customer")
+	ErrNoPendingOrder = domain.NewNotFound("no pending order found for customer")
 )
+
+// VariantReader defines the read-only variant lookup required by the sales domain when hydrating order lines.
+type VariantReader interface {
+	GetVariantByID(ctx context.Context, variantID int64) (*domain.ProductVariant, error)
+}
+
+// CustomerReader defines the read-only customer lookup required by the sales domain to enforce tenant ownership.
+type CustomerReader interface {
+	GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error)
+}
 
 // SaleAlertPublisher emits dashboard and owner notifications when an order payment is confirmed.
 type SaleAlertPublisher interface {
@@ -52,22 +66,22 @@ type SalesService interface {
 
 type service struct {
 	repo           OrderRepository
-	inventoryRepo  inventory.ProductRepository
-	customerRepo   customers.CustomerRepository
+	variantReader  VariantReader
+	customerReader CustomerReader
 	alertPublisher SaleAlertPublisher
 }
 
-// NewService creates a new SalesService.
+// NewService creates a new SalesService decoupled via consumer-oriented reader interfaces.
 func NewService(
 	repo OrderRepository,
-	inventoryRepo inventory.ProductRepository,
-	customerRepo customers.CustomerRepository,
+	variantReader VariantReader,
+	customerReader CustomerReader,
 	opts ...ServiceOption,
 ) SalesService {
 	svc := &service{
-		repo:          repo,
-		inventoryRepo: inventoryRepo,
-		customerRepo:  customerRepo,
+		repo:           repo,
+		variantReader:  variantReader,
+		customerReader: customerReader,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -84,18 +98,22 @@ func (s *service) ListOrders(ctx context.Context, storeID int64, status string) 
 
 // CreateOrder validates items, calculates totals, handles idempotency, and saves.
 func (s *service) CreateOrder(ctx context.Context, storeID int64, order *domain.Order) (*domain.Order, error) {
+	if order == nil {
+		return nil, domain.NewValidation("order is required")
+	}
 	order.StoreID = storeID
+	order.IdempotencyKey = normalizeIdempotencyKey(order.IdempotencyKey)
 
 	// Validate customer belongs to this store
-	customer, err := s.customerRepo.GetByID(ctx, storeID, order.CustomerID)
+	customer, err := s.customerReader.GetByID(ctx, storeID, order.CustomerID)
 	if err != nil {
 		return nil, err
 	}
 	if customer == nil {
-		return nil, fmt.Errorf("customer %d not found for this store", order.CustomerID)
+		return nil, domain.Wrapf(ErrCustomerNotFound, "customer %d not found for this store", order.CustomerID)
 	}
 
-	if order.IdempotencyKey != nil && *order.IdempotencyKey != "" {
+	if order.IdempotencyKey != nil {
 		existing, err := s.repo.FindByIdempotencyKey(ctx, storeID, *order.IdempotencyKey)
 		if err != nil {
 			return nil, err
@@ -109,27 +127,27 @@ func (s *service) CreateOrder(ctx context.Context, storeID int64, order *domain.
 	subtotal := decimal.NewFromInt(0)
 	for i := range order.Items {
 		item := &order.Items[i]
+		if item.Quantity <= 0 {
+			return nil, domain.NewValidation("order item quantity must be positive")
+		}
 
 		if item.ProductVariantID != nil {
-			variant, err := s.inventoryRepo.GetVariantByID(ctx, *item.ProductVariantID)
+			variant, err := s.variantReader.GetVariantByID(ctx, *item.ProductVariantID)
 			if err != nil {
 				return nil, err
 			}
 			if variant == nil {
-				return nil, fmt.Errorf("variant %d not found", *item.ProductVariantID)
+				return nil, domain.Wrapf(ErrVariantNotFound, "variant %d not found", *item.ProductVariantID)
 			}
 
 			if variant.Product == nil || variant.Product.StoreID != storeID {
-				return nil, fmt.Errorf("variant %d does not belong to this store", *item.ProductVariantID)
+				return nil, domain.Wrapf(ErrVariantNotFound, "variant %d does not belong to this store", *item.ProductVariantID)
 			}
 
 			// Compute effective unit price
 			unitPrice := variant.Product.BasePrice.Add(variant.AdditionalPrice)
 			item.UnitPrice = unitPrice
-
-			if variant.Product != nil {
-				item.ProductName = &variant.Product.Name
-			}
+			item.ProductName = &variant.Product.Name
 
 			var variantName string
 			if variant.Size != nil {
@@ -151,8 +169,14 @@ func (s *service) CreateOrder(ctx context.Context, storeID int64, order *domain.
 	order.Subtotal = subtotal
 	order.Total = subtotal.Add(order.DeliveryCost)
 
-	// Delegate transactional creation + stock deduction to repository
+	// Delegate transactional creation + stock deduction to repository.
+	// If a concurrent request with the same store-scoped IdempotencyKey won a race, return that existing order.
 	if err := s.repo.CreateOrder(ctx, order); err != nil {
+		if order.IdempotencyKey != nil && !errors.Is(err, inventory.ErrInsufficientStock) {
+			if existing, findErr := s.repo.FindByIdempotencyKey(ctx, storeID, *order.IdempotencyKey); findErr == nil && existing != nil {
+				return existing, nil
+			}
+		}
 		return nil, err
 	}
 
@@ -201,7 +225,7 @@ func (s *service) RecalculateOrderTotal(ctx context.Context, storeID, orderID in
 		return err
 	}
 	if order == nil {
-		return fmt.Errorf("order not found")
+		return ErrOrderNotFound
 	}
 
 	order.DeliveryCost = deliveryCost
@@ -223,7 +247,7 @@ func (s *service) ApplyOrderShipping(
 		return err
 	}
 	if order == nil {
-		return fmt.Errorf("order not found")
+		return ErrOrderNotFound
 	}
 
 	var explicitAddress string
@@ -270,7 +294,7 @@ func (s *service) UpdateOrderStatus(ctx context.Context, storeID, orderID int64,
 		return err
 	}
 	if order == nil {
-		return fmt.Errorf("order not found")
+		return ErrOrderNotFound
 	}
 
 	if !isValidTransition(order.Status, newStatus) {

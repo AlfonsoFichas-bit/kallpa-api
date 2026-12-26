@@ -174,3 +174,93 @@ func TestConfigLoad_AIDefaultsAndDeepSeekAliases(t *testing.T) {
 		t.Errorf("Expected trimmed TelegramBaseURL 'http://127.0.0.1:9000', got %q", cfgTelegram.TelegramBaseURL)
 	}
 }
+
+func TestConfigLoad_WriteTimeoutExceedsAITimeout(t *testing.T) {
+	os.Unsetenv("WRITE_TIMEOUT")
+	os.Unsetenv("AI_TIMEOUT")
+	defer func() {
+		os.Unsetenv("WRITE_TIMEOUT")
+		os.Unsetenv("AI_TIMEOUT")
+	}()
+
+	cfgDefault := config.Load()
+	if cfgDefault.WriteTimeout <= cfgDefault.AITimeout {
+		t.Errorf("Expected default WriteTimeout (%s) > AITimeout (%s)", cfgDefault.WriteTimeout, cfgDefault.AITimeout)
+	}
+
+	// When WRITE_TIMEOUT is configured <= AI_TIMEOUT, Load() bumps WriteTimeout to AI_TIMEOUT + 10s
+	os.Setenv("WRITE_TIMEOUT", "15s")
+	os.Setenv("AI_TIMEOUT", "30s")
+
+	cfgAdjusted := config.Load()
+	if cfgAdjusted.WriteTimeout.Seconds() != 40 {
+		t.Errorf("Expected adjusted WriteTimeout 40s (30s + 10s), got %s", cfgAdjusted.WriteTimeout)
+	}
+}
+
+func TestConfigValidate_ProductionAndProxySecurity(t *testing.T) {
+	keys := []string{
+		"APP_ENV", "JWT_SECRET", "CORS_ALLOWED_ORIGINS",
+		"TRUSTED_PROXIES", "TELEGRAM_WEBHOOK_SECRET",
+	}
+	cleanup := func() {
+		for _, k := range keys {
+			os.Unsetenv(k)
+		}
+	}
+	cleanup()
+	defer cleanup()
+
+	// 1. Production without JWT_SECRET fails validation and does NOT fallback to "secret"
+	os.Setenv("APP_ENV", "production")
+	os.Unsetenv("JWT_SECRET")
+	cfgProdEmpty := config.Load()
+	if !cfgProdEmpty.IsProduction() {
+		t.Fatalf("Expected IsProduction() == true when APP_ENV=production")
+	}
+	if cfgProdEmpty.JWTSecret != "" {
+		t.Fatalf("Expected empty JWTSecret in production when unset, got %q", cfgProdEmpty.JWTSecret)
+	}
+	if err := cfgProdEmpty.Validate(); err != config.ErrWeakJWTSecret {
+		t.Errorf("Expected ErrWeakJWTSecret for empty secret in production, got %v", err)
+	}
+
+	// 2. Production with short (<32 chars) or default "secret" fails LoadAndValidate()
+	os.Setenv("JWT_SECRET", "too-short-secret-123")
+	if _, err := config.LoadAndValidate(); err != config.ErrWeakJWTSecret {
+		t.Errorf("Expected ErrWeakJWTSecret for short secret in production, got %v", err)
+	}
+
+	// 3. Production with strong >=32 char secret succeeds
+	os.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef-strong-prod-key")
+	os.Setenv("CORS_ALLOWED_ORIGINS", " https://panel.kallpa.bo , https://admin.kallpa.bo ")
+	os.Setenv("TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/8, ::1")
+	os.Setenv("TELEGRAM_WEBHOOK_SECRET", "  tg-webhook-secret-999  ")
+
+	cfgValidProd, err := config.LoadAndValidate()
+	if err != nil {
+		t.Fatalf("Expected valid production config, got error: %v", err)
+	}
+	if len(cfgValidProd.CORSAllowedOrigins) != 2 || cfgValidProd.CORSAllowedOrigins[0] != "https://panel.kallpa.bo" {
+		t.Errorf("Unexpected CORSAllowedOrigins: %v", cfgValidProd.CORSAllowedOrigins)
+	}
+	if len(cfgValidProd.TrustedProxies) != 3 || cfgValidProd.TrustedProxies[1] != "10.0.0.0/8" {
+		t.Errorf("Unexpected TrustedProxies: %v", cfgValidProd.TrustedProxies)
+	}
+	if cfgValidProd.TelegramWebhookSecret != "tg-webhook-secret-999" {
+		t.Errorf("Expected trimmed TelegramWebhookSecret, got %q", cfgValidProd.TelegramWebhookSecret)
+	}
+
+	// 4. Production rejects wildcard CORS '*'
+	os.Setenv("CORS_ALLOWED_ORIGINS", "https://panel.kallpa.bo,*")
+	if _, err := config.LoadAndValidate(); err != config.ErrWildcardCORSInProduction {
+		t.Errorf("Expected ErrWildcardCORSInProduction, got %v", err)
+	}
+
+	// 5. Invalid IP/CIDR in TRUSTED_PROXIES fails validation in any environment
+	os.Setenv("APP_ENV", "development")
+	os.Setenv("TRUSTED_PROXIES", "not-an-ip")
+	if _, err := config.LoadAndValidate(); err == nil {
+		t.Errorf("Expected validation error for malformed TRUSTED_PROXIES")
+	}
+}

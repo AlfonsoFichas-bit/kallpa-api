@@ -3,16 +3,13 @@ package stores
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
-
-	"gorm.io/datatypes"
 
 	"kallpa-api/internal/domain"
 )
 
-// ErrStoreNotFound indicates a store with the requested ID does not exist.
-var ErrStoreNotFound = errors.New("store not found")
+// ErrStoreNotFound indicates a store with the requested ID or token does not exist.
+var ErrStoreNotFound = domain.NewNotFound("store not found")
 
 // StoreUpdate holds optional configuration updates for a Store.
 type StoreUpdate struct {
@@ -28,6 +25,7 @@ type StoreUpdate struct {
 // Service defines business operations for stores.
 type Service interface {
 	GetStoreInfo(ctx context.Context, storeID int64) (*domain.Store, error)
+	GetActiveByBotToken(ctx context.Context, botToken string) (*domain.Store, error)
 	ListActiveStores(ctx context.Context) ([]domain.Store, error)
 	UpdateStore(ctx context.Context, storeID int64, update StoreUpdate) (*domain.Store, error)
 }
@@ -44,6 +42,22 @@ func NewService(repo Repository) Service {
 // GetStoreInfo returns information about a specific store.
 func (s *service) GetStoreInfo(ctx context.Context, storeID int64) (*domain.Store, error) {
 	store, err := s.repo.GetByID(ctx, storeID)
+	if err != nil {
+		return nil, err
+	}
+	if store == nil {
+		return nil, ErrStoreNotFound
+	}
+	return store, nil
+}
+
+// GetActiveByBotToken locates the active store bound to the given Telegram bot token.
+func (s *service) GetActiveByBotToken(ctx context.Context, botToken string) (*domain.Store, error) {
+	trimmed := strings.TrimSpace(botToken)
+	if trimmed == "" {
+		return nil, ErrStoreNotFound
+	}
+	store, err := s.repo.GetActiveByBotToken(ctx, trimmed)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +121,7 @@ func (s *service) UpdateStore(ctx context.Context, storeID int64, update StoreUp
 		if marshalErr != nil {
 			return nil, marshalErr
 		}
-		store.Settings = datatypes.JSON(encoded)
+		store.Settings = domain.JSON(encoded)
 	}
 	if update.IsActive != nil {
 		store.IsActive = *update.IsActive

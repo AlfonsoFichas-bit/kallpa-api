@@ -1,18 +1,15 @@
 package http
 
 import (
-	"errors"
+	"context"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/labstack/echo/v5"
 	"github.com/labstack/echo/v5/middleware"
-	"gorm.io/gorm"
 
-	"kallpa-api/internal/ai"
 	"kallpa-api/internal/auth"
 	"kallpa-api/internal/chat"
 	"kallpa-api/internal/config"
@@ -20,11 +17,33 @@ import (
 	"kallpa-api/internal/dashboard"
 	"kallpa-api/internal/inventory"
 	"kallpa-api/internal/notifications"
+	"kallpa-api/internal/platform/http/httputil"
 	"kallpa-api/internal/sales"
 	"kallpa-api/internal/shipping"
 	"kallpa-api/internal/stores"
 	"kallpa-api/internal/telegram"
 )
+
+// ReadinessChecker probes external infrastructure (such as the SQL database) for /ready checks.
+type ReadinessChecker func(ctx context.Context) error
+
+// RouterDeps aggregates pre-built HTTP handlers, authentication dependencies, configuration,
+// and the readiness probe injected by the application composition root (internal/app).
+type RouterDeps struct {
+	Config              *config.Config
+	ReadinessCheck      ReadinessChecker
+	AuthService         auth.AuthService
+	AuthHandler         *auth.AuthHandler
+	InventoryHandler    *inventory.InventoryHandler
+	CustomerHandler     *customers.CustomerHandler
+	StoreHandler        *stores.Handler
+	NotificationHandler *notifications.Handler
+	SalesHandler        *sales.SalesHandler
+	ShippingHandler     *shipping.ShippingHandler
+	ChatHandler         *chat.Handler
+	DashboardHandler    *dashboard.Handler
+	TelegramHandler     *telegram.Handler
+}
 
 // CustomValidator wraps the standard validator for Echo.
 type CustomValidator struct {
@@ -36,159 +55,137 @@ func (cv *CustomValidator) Validate(i interface{}) error {
 	return cv.validator.Struct(i)
 }
 
-// NewRouter initializes and configures the Echo web framework.
-func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
+// NewRouter initializes and configures Echo from pre-wired RouterDeps without spawning unmanaged background goroutines.
+func NewRouter(deps *RouterDeps) *echo.Echo {
+	cfg := ensureConfig(deps.Config)
+	rateLimitConfig := RateLimiterConfig{
+		Requests:              cfg.RateLimitRequests,
+		Window:                cfg.RateLimitWindow,
+		TrustedProxies:        cfg.TrustedProxies,
+		EnforceTrustedProxies: true,
+	}
+	return buildRouter(deps, RateLimiterMiddleware(rateLimitConfig))
+}
+
+// NewRouterWithCleanup initializes the Echo router from pre-wired RouterDeps alongside a lifecycle-managed RateLimiter.
+func NewRouterWithCleanup(deps *RouterDeps) (router *echo.Echo, cleanup func()) {
+	cfg := ensureConfig(deps.Config)
+	limiter := NewRateLimiter(RateLimiterConfig{
+		Requests:              cfg.RateLimitRequests,
+		Window:                cfg.RateLimitWindow,
+		TrustedProxies:        cfg.TrustedProxies,
+		EnforceTrustedProxies: true,
+	})
+	return buildRouter(deps, limiter.Middleware()), limiter.Close
+}
+
+func ensureConfig(cfg *config.Config) *config.Config {
+	if cfg != nil {
+		return cfg
+	}
+	return &config.Config{}
+}
+
+func buildRouter(deps *RouterDeps, rateLimitMW echo.MiddlewareFunc) *echo.Echo {
+	cfg := ensureConfig(deps.Config)
+
 	e := echo.New()
 	e.Validator = &CustomValidator{validator: validator.New()}
+	e.HTTPErrorHandler = CustomHTTPErrorHandler
 
 	// Middlewares
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Recover())
 
-	corsConfig := middleware.CORSConfig{
-		AllowOrigins: []string{"*"},
-		AllowMethods: []string{
-			http.MethodGet,
-			http.MethodPut,
-			http.MethodPost,
-			http.MethodPatch,
-			http.MethodDelete,
-			http.MethodOptions,
-		},
-		AllowHeaders: []string{
-			"Origin",
-			"Content-Type",
-			"Accept",
-			"Authorization",
-			"Idempotency-Key",
-		},
+	allowedOrigins := cfg.CORSAllowedOrigins
+	if len(allowedOrigins) == 0 && !cfg.IsProduction() {
+		allowedOrigins = []string{"*"}
 	}
-	e.Use(middleware.CORSWithConfig(corsConfig))
+	if len(allowedOrigins) > 0 {
+		corsConfig := middleware.CORSConfig{
+			AllowOrigins: allowedOrigins,
+			AllowMethods: []string{
+				http.MethodGet,
+				http.MethodPut,
+				http.MethodPost,
+				http.MethodPatch,
+				http.MethodDelete,
+				http.MethodOptions,
+			},
+			AllowHeaders: []string{
+				"Origin",
+				"Content-Type",
+				"Accept",
+				"Authorization",
+				"Idempotency-Key",
+				auth.HeaderStoreID,
+			},
+		}
+		e.Use(middleware.CORSWithConfig(corsConfig))
+	}
 
 	e.Use(SecurityHeadersMiddleware())
-
-	// Rate limiting middleware
-	rateLimitConfig := RateLimiterConfig{
-		Requests: cfg.RateLimitRequests,
-		Window:   cfg.RateLimitWindow,
-	}
-	e.Use(RateLimiterMiddleware(rateLimitConfig))
-
 	e.Use(SlogMiddleware())
+	e.Use(rateLimitMW)
 
-	// Basic routes
+	// Health & Readiness probes
 	e.GET("/health", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	e.GET("/ready", func(c *echo.Context) error {
-		sqlDB, err := db.DB()
-		if err != nil {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "error", "message": "database unavailable"})
-		}
-		if err := sqlDB.Ping(); err != nil {
-			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "error", "message": "database not responding"})
+		if deps.ReadinessCheck != nil {
+			if err := deps.ReadinessCheck(c.Request().Context()); err != nil {
+				return c.JSON(http.StatusServiceUnavailable, map[string]string{
+					"status":  "error",
+					"message": "database not responding",
+				})
+			}
 		}
 		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
 	})
 
-	// Auth module
-	userRepo := auth.NewUserRepository(db)
-	authService := auth.NewService(userRepo, cfg.JWTSecret)
-	authHandler := auth.NewAuthHandler(authService)
-
 	v1 := e.Group("/v1")
-	authGroup := v1.Group("/auth")
-	auth.RegisterHandlers(authGroup, authHandler)
+	if deps.AuthHandler != nil {
+		authGroup := v1.Group("/auth")
+		auth.RegisterHandlers(authGroup, deps.AuthHandler)
+	}
 
 	// Protected routes
 	protected := v1.Group("")
-	protected.Use(auth.AuthMiddleware(authService, cfg.ServiceToken))
-
-	// Inventory module
-	inventoryRepo := inventory.NewProductRepository(db)
-	inventoryService := inventory.NewService(inventoryRepo)
-	inventoryHandler := inventory.NewInventoryHandler(inventoryService)
-	inventory.RegisterHandlers(protected, inventoryHandler)
-
-	// Customers module
-	customerRepo := customers.NewCustomerRepository(db)
-	customerService := customers.NewService(customerRepo)
-	customerHandler := customers.NewCustomerHandler(customerService)
-	customers.RegisterHandlers(protected, customerHandler)
-
-	// Stores module
-	storeRepo := stores.NewRepository(db)
-	storeService := stores.NewService(storeRepo)
-	storeHandler := stores.NewHandler(storeService)
-	stores.RegisterHandlers(protected, storeHandler)
-
-	// Notifications module
-	notificationRepo := notifications.NewRepository(db)
-	notificationService := notifications.NewService(notificationRepo)
-	notificationHandler := notifications.NewHandler(notificationService)
-	notifications.RegisterHandlers(protected, notificationHandler)
-
-	// Telegram client & sale alert publisher
-	telegramClient := telegram.NewClient()
-	if trimmedTelegramURL := strings.TrimRight(strings.TrimSpace(cfg.TelegramBaseURL), "/"); trimmedTelegramURL != "" {
-		telegramClient = telegram.NewClientWithBaseURL(trimmedTelegramURL)
+	if deps.AuthService != nil {
+		protected.Use(auth.AuthMiddleware(deps.AuthService, cfg.ServiceToken))
 	}
-	saleAlertDispatcher := notifications.NewSaleAlertDispatcher(
-		notificationService,
-		storeService,
-		customerService,
-		telegramClient,
-	)
 
-	// Sales module
-	salesRepo := sales.NewOrderRepository(db)
-	salesService := sales.NewService(
-		salesRepo,
-		inventoryRepo,
-		customerRepo,
-		sales.WithSaleAlertPublisher(saleAlertDispatcher),
-	)
-	salesHandler := sales.NewSalesHandler(salesService)
-	sales.RegisterHandlers(protected, salesHandler)
-
-	// Shipping module
-	shippingRepo := shipping.NewDeliveryZoneRepository(db)
-	shippingService := shipping.NewService(shippingRepo, salesService)
-	shippingHandler := shipping.NewShippingHandler(shippingService)
-	shipping.RegisterHandlers(protected, shippingHandler)
-
-	// AI and Chat Module
-	aiProvider := ai.NewProvider(ai.ProviderConfig{
-		ProviderName: cfg.AIProvider,
-		APIKey:       cfg.AIAPIKey,
-		BaseURL:      cfg.AIBaseURL,
-		Model:        cfg.AIModel,
-		Timeout:      cfg.AITimeout,
-	})
-	chatRepo := chat.NewRepository(db)
-	chatService := chat.NewService(
-		chatRepo,
-		customerService,
-		aiProvider,
-		salesService,
-		chat.WithInventoryService(inventoryService),
-		chat.WithShippingService(shippingService),
-		chat.WithStoreService(storeService),
-	)
-	chatHandler := chat.NewHandler(chatService)
-	chat.RegisterHandlers(protected, chatHandler)
-
-	// Dashboard module
-	dashboardRepo := dashboard.NewRepository(db)
-	dashboardService := dashboard.NewService(dashboardRepo)
-	dashboardHandler := dashboard.NewHandler(dashboardService)
-	dashboard.RegisterHandlers(protected, dashboardHandler)
+	if deps.InventoryHandler != nil {
+		inventory.RegisterHandlers(protected, deps.InventoryHandler)
+	}
+	if deps.CustomerHandler != nil {
+		customers.RegisterHandlers(protected, deps.CustomerHandler)
+	}
+	if deps.StoreHandler != nil {
+		stores.RegisterHandlers(protected, deps.StoreHandler)
+	}
+	if deps.NotificationHandler != nil {
+		notifications.RegisterHandlers(protected, deps.NotificationHandler)
+	}
+	if deps.SalesHandler != nil {
+		sales.RegisterHandlers(protected, deps.SalesHandler)
+	}
+	if deps.ShippingHandler != nil {
+		shipping.RegisterHandlers(protected, deps.ShippingHandler)
+	}
+	if deps.ChatHandler != nil {
+		chat.RegisterHandlers(protected, deps.ChatHandler)
+	}
+	if deps.DashboardHandler != nil {
+		dashboard.RegisterHandlers(protected, deps.DashboardHandler)
+	}
 
 	// Public Webhook endpoints
-	telegramService := telegram.NewService(telegramClient, storeService, chatService, salesService, chatRepo, customerService)
-	telegramHandler := telegram.NewHandler(telegramService)
-	telegram.RegisterHandlers(v1, telegramHandler)
+	if deps.TelegramHandler != nil {
+		telegram.RegisterHandlers(v1, deps.TelegramHandler)
+	}
 
 	return e
 }
@@ -203,19 +200,13 @@ func SlogMiddleware() echo.MiddlewareFunc {
 
 			err := next(c)
 
-			// Get status code
 			var status int
 			if eRes, ok := c.Response().(*echo.Response); ok {
 				status = eRes.Status
 			}
 
-			if err != nil {
-				var he *echo.HTTPError
-				if errors.As(err, &he) {
-					status = he.Code
-				} else if status == 0 {
-					status = http.StatusInternalServerError
-				}
+			if err != nil && status == 0 {
+				status, _ = httputil.ResolveError(err, httputil.DefaultInternalErrorMessage)
 			}
 
 			slog.Info("Request",

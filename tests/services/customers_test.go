@@ -209,6 +209,28 @@ func TestCustomerService_UpdateProfile(t *testing.T) {
 	})
 }
 
+func TestCustomerService_SyncTelegramIdentity(t *testing.T) {
+	mockRepo := new(MockCustomerRepository)
+	svc := customers.NewService(mockRepo)
+
+	t.Run("Success", func(t *testing.T) {
+		mockRepo.On("SyncTelegramIdentity", mock.Anything, int64(12345), "Ana", "ana_q", "es").Return(nil).Once()
+
+		err := svc.SyncTelegramIdentity(context.Background(), 12345, "Ana", "ana_q", "es")
+		assert.NoError(t, err)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		mockRepo.On("SyncTelegramIdentity", mock.Anything, int64(12345), "Ana", "ana_q", "es").Return(errors.New("db error")).Once()
+
+		err := svc.SyncTelegramIdentity(context.Background(), 12345, "Ana", "ana_q", "es")
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "db error")
+		mockRepo.AssertExpectations(t)
+	})
+}
+
 // Helper function to create int64 pointer
 func ptrInt64(i int64) *int64 {
 	return &i

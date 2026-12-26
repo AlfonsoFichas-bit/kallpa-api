@@ -11,6 +11,7 @@ import (
 
 	"kallpa-api/internal/auth"
 	"kallpa-api/internal/domain"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // StockMovementRequest holds the payload for updating stock via delta.
@@ -26,18 +27,18 @@ type SetVariantStockRequest struct {
 
 // CreateVariantInput holds an initial variant specification when creating a product.
 type CreateVariantInput struct {
-	SKU             *string `json:"sku,omitempty"`
-	Size            *string `json:"size,omitempty"`
-	Color           *string `json:"color,omitempty"`
-	AdditionalPrice float64 `json:"additional_price"`
-	StockQuantity   int     `json:"stock_quantity" validate:"min=0"`
+	SKU             *string         `json:"sku,omitempty"`
+	Size            *string         `json:"size,omitempty"`
+	Color           *string         `json:"color,omitempty"`
+	AdditionalPrice decimal.Decimal `json:"additional_price"`
+	StockQuantity   int             `json:"stock_quantity" validate:"min=0"`
 }
 
 // CreateProductRequest holds the payload for POST /v1/products.
 type CreateProductRequest struct {
 	Name        string               `json:"name" validate:"required"`
 	Description *string              `json:"description,omitempty"`
-	BasePrice   float64              `json:"base_price" validate:"min=0"`
+	BasePrice   decimal.Decimal      `json:"base_price"`
 	Category    *string              `json:"category,omitempty"`
 	Status      string               `json:"status,omitempty"`
 	ImageURL    *string              `json:"image_url,omitempty"`
@@ -56,32 +57,25 @@ func NewInventoryHandler(service InventoryService) *InventoryHandler {
 
 // ListProducts handles GET /v1/products
 func (h *InventoryHandler) ListProducts(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	search := c.QueryParam("search")
 	status := c.QueryParam("status")
 
-	var (
-		products []domain.Product
-		err      error
-	)
+	var products []domain.Product
 	if status == "" {
-		products, err = h.service.SearchProducts(c.Request().Context(), *claims.StoreID, search)
+		products, err = h.service.SearchProducts(c.Request().Context(), storeID, search)
 	} else {
-		products, err = h.service.ListProducts(c.Request().Context(), *claims.StoreID, ProductSearchQuery{
+		products, err = h.service.ListProducts(c.Request().Context(), storeID, ProductSearchQuery{
 			Query:  search,
 			Status: status,
 		})
 	}
-
 	if err != nil {
-		if errors.Is(err, ErrInvalidProductStatus) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching products"})
+		return httputil.WriteError(c, err, "error fetching products")
 	}
 
 	return c.JSON(http.StatusOK, products)
@@ -89,29 +83,33 @@ func (h *InventoryHandler) ListProducts(c *echo.Context) error {
 
 // CreateProduct handles POST /v1/products
 func (h *InventoryHandler) CreateProduct(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	var req CreateProductRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
+	if ok, err := httputil.BindJSON(c, &req, "invalid request"); !ok {
+		return err
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	if c.Echo().Validator != nil {
-		if err := c.Echo().Validator.Validate(&req); err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
-		}
+	if ok, err := httputil.ValidateStruct(c, &req); !ok {
+		return err
+	}
+	if req.BasePrice.IsNegative() {
+		return httputil.WriteError(c, domain.ErrValidation, "error creating product")
 	}
 
 	variants := make([]domain.ProductVariant, 0, len(req.Variants))
 	for _, v := range req.Variants {
+		if v.AdditionalPrice.IsNegative() {
+			return httputil.WriteError(c, domain.ErrValidation, "error creating product")
+		}
 		variants = append(variants, domain.ProductVariant{
 			SKU:             trimOptionalProductStr(v.SKU),
 			Size:            trimOptionalProductStr(v.Size),
 			Color:           trimOptionalProductStr(v.Color),
-			AdditionalPrice: decimal.NewFromFloat(v.AdditionalPrice),
+			AdditionalPrice: v.AdditionalPrice,
 			StockQuantity:   v.StockQuantity,
 		})
 	}
@@ -119,19 +117,16 @@ func (h *InventoryHandler) CreateProduct(c *echo.Context) error {
 	product := &domain.Product{
 		Name:        req.Name,
 		Description: trimOptionalProductStr(req.Description),
-		BasePrice:   decimal.NewFromFloat(req.BasePrice),
+		BasePrice:   req.BasePrice,
 		Category:    trimOptionalProductStr(req.Category),
 		Status:      req.Status,
 		ImageURL:    trimOptionalProductStr(req.ImageURL),
 		Variants:    variants,
 	}
 
-	created, err := h.service.CreateProduct(c.Request().Context(), *claims.StoreID, product)
+	created, err := h.service.CreateProduct(c.Request().Context(), storeID, product)
 	if err != nil {
-		if errors.Is(err, ErrInvalidProductStatus) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error creating product"})
+		return httputil.WriteError(c, err, "error creating product")
 	}
 
 	return c.JSON(http.StatusCreated, created)
@@ -139,22 +134,22 @@ func (h *InventoryHandler) CreateProduct(c *echo.Context) error {
 
 // GetProduct handles GET /v1/products/:id
 func (h *InventoryHandler) GetProduct(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid product id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid product id")
+	if !ok {
+		return err
 	}
 
-	product, err := h.service.GetProduct(c.Request().Context(), *claims.StoreID, id)
+	product, err := h.service.GetProduct(c.Request().Context(), storeID, id)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching product"})
+		return httputil.WriteError(c, err, "error fetching product")
 	}
 	if product == nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"message": "product not found"})
+		return httputil.WriteError(c, ErrProductNotFound, "error fetching product")
 	}
 
 	return c.JSON(http.StatusOK, product)
@@ -162,25 +157,18 @@ func (h *InventoryHandler) GetProduct(c *echo.Context) error {
 
 // AdjustStock handles POST /v1/stock-movements
 func (h *InventoryHandler) AdjustStock(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	var req StockMovementRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
-	}
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request"); !ok {
+		return err
 	}
 
-	err := h.service.AdjustStock(c.Request().Context(), *claims.StoreID, req.VariantID, req.Delta)
-	if err != nil {
-		if errors.Is(err, ErrInsufficientStock) {
-			return c.JSON(http.StatusConflict, map[string]string{"message": err.Error()})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": err.Error()})
+	if err := h.service.AdjustStock(c.Request().Context(), storeID, req.VariantID, req.Delta); err != nil {
+		return httputil.WriteError(c, err, "error updating stock")
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "stock updated successfully"})
@@ -188,38 +176,30 @@ func (h *InventoryHandler) AdjustStock(c *echo.Context) error {
 
 // SetVariantStock handles PATCH /v1/variants/:id/stock
 func (h *InventoryHandler) SetVariantStock(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	variantID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid variant id"})
+	variantID, ok, err := httputil.ParseIDParam(c, "id", "invalid variant id")
+	if !ok {
+		return err
 	}
 
 	var req SetVariantStockRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
-	}
-	if c.Echo().Validator != nil {
-		if err := c.Echo().Validator.Validate(&req); err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
-		}
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request"); !ok {
+		return err
 	}
 	if req.StockQuantity == nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+		return httputil.WriteError(c, domain.ErrValidation, "error updating variant stock")
 	}
 
-	variant, err := h.service.SetVariantStock(c.Request().Context(), *claims.StoreID, variantID, *req.StockQuantity)
+	variant, err := h.service.SetVariantStock(c.Request().Context(), storeID, variantID, *req.StockQuantity)
 	if err != nil {
-		if errors.Is(err, ErrVariantNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"message": err.Error()})
-		}
 		if errors.Is(err, ErrInsufficientStock) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
+			return c.JSON(http.StatusBadRequest, httputil.ErrorResponse{Message: err.Error()})
 		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error updating variant stock"})
+		return httputil.WriteError(c, err, "error updating variant stock")
 	}
 
 	return c.JSON(http.StatusOK, variant)
@@ -227,22 +207,22 @@ func (h *InventoryHandler) SetVariantStock(c *echo.Context) error {
 
 // GetLowStock handles GET /v1/variants/low-stock
 func (h *InventoryHandler) GetLowStock(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	thresholdStr := c.QueryParam("threshold")
-	threshold := 5 // default
+	threshold := DefaultLowStockThreshold
 	if thresholdStr != "" {
-		if t, err := strconv.Atoi(thresholdStr); err == nil {
+		if t, parseErr := strconv.Atoi(thresholdStr); parseErr == nil && t >= 0 {
 			threshold = t
 		}
 	}
 
-	variants, err := h.service.GetLowStock(c.Request().Context(), *claims.StoreID, threshold)
+	variants, err := h.service.GetLowStock(c.Request().Context(), storeID, threshold)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching low stock"})
+		return httputil.WriteError(c, err, "error fetching low stock")
 	}
 
 	return c.JSON(http.StatusOK, variants)
@@ -250,21 +230,18 @@ func (h *InventoryHandler) GetLowStock(c *echo.Context) error {
 
 // ToggleProduct handles PATCH /v1/products/:id/toggle
 func (h *InventoryHandler) ToggleProduct(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid product id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid product id")
+	if !ok {
+		return err
 	}
 
-	if err := h.service.ToggleProductStatus(c.Request().Context(), *claims.StoreID, id); err != nil {
-		if err.Error() == "record not found" {
-			return c.JSON(http.StatusNotFound, map[string]string{"message": "product not found"})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error toggling product"})
+	if err := h.service.ToggleProductStatus(c.Request().Context(), storeID, id); err != nil {
+		return httputil.WriteError(c, err, "error toggling product")
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "product status toggled successfully"})
@@ -283,11 +260,13 @@ func trimOptionalProductStr(v *string) *string {
 
 // RegisterHandlers mounts inventory routes to the given group.
 func RegisterHandlers(g *echo.Group, h *InventoryHandler) {
+	adminOnly := auth.RequireRole(domain.RoleSuperadmin, domain.RoleStoreOwner)
+
 	g.GET("/products", h.ListProducts)
-	g.POST("/products", h.CreateProduct)
+	g.POST("/products", h.CreateProduct, adminOnly)
 	g.GET("/products/:id", h.GetProduct)
-	g.PATCH("/products/:id/toggle", h.ToggleProduct)
-	g.POST("/stock-movements", h.AdjustStock)
-	g.PATCH("/variants/:id/stock", h.SetVariantStock)
+	g.PATCH("/products/:id/toggle", h.ToggleProduct, adminOnly)
+	g.POST("/stock-movements", h.AdjustStock, adminOnly)
+	g.PATCH("/variants/:id/stock", h.SetVariantStock, adminOnly)
 	g.GET("/variants/low-stock", h.GetLowStock)
 }

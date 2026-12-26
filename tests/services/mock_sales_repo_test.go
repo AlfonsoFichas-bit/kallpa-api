@@ -122,3 +122,8 @@ func (m *MockCustomerRepository) UpdateProfile(ctx context.Context, storeID, cus
 	}
 	return nil, args.Error(1)
 }
+
+func (m *MockCustomerRepository) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
+	args := m.Called(ctx, telegramID, firstName, username, languageCode)
+	return args.Error(0)
+}

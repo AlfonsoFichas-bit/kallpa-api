@@ -6,7 +6,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
 	"kallpa-api/internal/inventory"
 	"kallpa-api/internal/sales"
@@ -29,17 +28,7 @@ func TestIntegration_StockConcurrency(t *testing.T) {
 	salesRepo := sales.NewOrderRepository(testDB)
 	inventoryRepo := inventory.NewProductRepository(testDB)
 
-	// Create mock customer repo specifically for the validation
-	// Alternatively, rely on proper setup or bypass it by using the real PGRepository for tests if we have it
-	// We'll just define a minimal manual customer fetching bypass or set it up cleanly.
-
-	// Let's actually use the real Sales Service since we want full integration testing of the stock lock
-
-	// First we need a stub customer repo to satisfy the interface since we aren't loading the full app graph here natively
-	// Oh wait, we can just instantiate the real one!
-	// In integration tests we have `testDB`.
-	// We need customers repo? Let's just create a quick mock for it to avoid importing too much.
-
+	// Use a minimal sales.CustomerReader stub so the concurrency test focuses on GormRepository stock locking.
 	svc := sales.NewService(salesRepo, inventoryRepo, &concurrencyMockCustomerRepo{customer: customer})
 	ctx := context.Background()
 
@@ -93,18 +82,6 @@ type concurrencyMockCustomerRepo struct {
 	customer *domain.Customer
 }
 
-func (m *concurrencyMockCustomerRepo) FindByTelegramID(ctx context.Context, storeID, telegramID int64) (*domain.Customer, error) {
-	return nil, nil
-}
-func (m *concurrencyMockCustomerRepo) UpsertByTelegramID(ctx context.Context, storeID, telegramID int64, name string) (*domain.Customer, error) {
-	return nil, nil
-}
-func (m *concurrencyMockCustomerRepo) ListByStore(ctx context.Context, storeID int64, status string) ([]domain.Customer, error) {
-	return nil, nil
-}
-func (m *concurrencyMockCustomerRepo) GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error) {
-	return m.customer, nil
-}
-func (m *concurrencyMockCustomerRepo) UpdateProfile(ctx context.Context, storeID, customerID int64, update customers.ProfileUpdate) (*domain.Customer, error) {
+func (m *concurrencyMockCustomerRepo) GetByID(_ context.Context, _, _ int64) (*domain.Customer, error) {
 	return m.customer, nil
 }

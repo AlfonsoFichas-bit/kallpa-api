@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"context"
-	"errors"
 
 	"kallpa-api/internal/domain"
 )
@@ -14,13 +13,18 @@ const (
 	ProductStatusInactive = "inactive"
 	// ProductStatusAll disables status filtering to return both active and inactive products.
 	ProductStatusAll = "all"
+	// DefaultLowStockThreshold is the exclusive upper bound (< 5) used for low-stock alerts across inventory and dashboard.
+	DefaultLowStockThreshold = 5
 )
 
 // ErrInvalidProductStatus indicates an unsupported product status filter value.
-var ErrInvalidProductStatus = errors.New("invalid product status filter")
+var ErrInvalidProductStatus = domain.NewValidation("invalid product status filter")
+
+// ErrProductNotFound indicates a product was not found or does not belong to the store.
+var ErrProductNotFound = domain.NewNotFound("product not found")
 
 // ErrVariantNotFound indicates a product variant was not found or does not belong to the store.
-var ErrVariantNotFound = errors.New("variant not found")
+var ErrVariantNotFound = domain.NewNotFound("variant not found")
 
 // ProductSearchQuery encapsulates parameters for listing and searching products.
 type ProductSearchQuery struct {

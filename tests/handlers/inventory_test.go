@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/labstack/echo/v5"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 
@@ -376,7 +377,35 @@ func TestInventoryHandler_AdjustStock(t *testing.T) {
 		var res map[string]string
 		err = json.Unmarshal(rec.Body.Bytes(), &res)
 		assert.NoError(t, err)
-		assert.Equal(t, "db error", res["message"])
+		assert.Equal(t, "error updating stock", res["message"])
+	})
+
+	t.Run("variant_not_found", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockInventoryService)
+		handler := inventory.NewInventoryHandler(mockService)
+
+		reqBody := inventory.StockMovementRequest{VariantID: 999, Delta: 5}
+		reqBytes, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/stock-movements", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockService.On("AdjustStock", mock.Anything, storeID, int64(999), 5).Return(inventory.ErrVariantNotFound).Once()
+
+		err := handler.AdjustStock(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+
+		var res map[string]string
+		err = json.Unmarshal(rec.Body.Bytes(), &res)
+		assert.NoError(t, err)
+		assert.Equal(t, "variant not found", res["message"])
+		mockService.AssertExpectations(t)
 	})
 }
 
@@ -498,7 +527,7 @@ func TestInventoryHandler_ToggleProduct(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("ToggleProductStatus", mock.Anything, storeID, int64(999)).Return(errors.New("record not found"))
+		mockService.On("ToggleProductStatus", mock.Anything, storeID, int64(999)).Return(inventory.ErrProductNotFound)
 
 		err := handler.ToggleProduct(c)
 		assert.NoError(t, err)
@@ -572,9 +601,9 @@ func TestInventoryHandler_CreateProduct(t *testing.T) {
 		color := "Negro"
 		reqBody := inventory.CreateProductRequest{
 			Name:      "Chompa Andina",
-			BasePrice: 180.5,
+			BasePrice: decimal.RequireFromString("180.50"),
 			Variants: []inventory.CreateVariantInput{
-				{SKU: &sku, Size: &size, Color: &color, StockQuantity: 10},
+				{SKU: &sku, Size: &size, Color: &color, StockQuantity: 10, AdditionalPrice: decimal.RequireFromString("15.25")},
 			},
 		}
 		reqBytes, _ := json.Marshal(reqBody)
@@ -587,15 +616,20 @@ func TestInventoryHandler_CreateProduct(t *testing.T) {
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
 		createdProd := &domain.Product{
-			ID:     25,
-			Name:   "Chompa Andina",
-			Status: inventory.ProductStatusActive,
+			ID:        25,
+			Name:      "Chompa Andina",
+			BasePrice: decimal.RequireFromString("180.50"),
+			Status:    inventory.ProductStatusActive,
 			Variants: []domain.ProductVariant{
-				{ID: 55, SKU: &sku, StockQuantity: 10},
+				{ID: 55, SKU: &sku, StockQuantity: 10, AdditionalPrice: decimal.RequireFromString("15.25")},
 			},
 		}
 		mockService.On("CreateProduct", mock.Anything, storeID, mock.MatchedBy(func(p *domain.Product) bool {
-			return p.Name == "Chompa Andina" && len(p.Variants) == 1 && p.Variants[0].StockQuantity == 10
+			return p.Name == "Chompa Andina" &&
+				p.BasePrice.Equal(decimal.RequireFromString("180.50")) &&
+				len(p.Variants) == 1 &&
+				p.Variants[0].StockQuantity == 10 &&
+				p.Variants[0].AdditionalPrice.Equal(decimal.RequireFromString("15.25"))
 		})).Return(createdProd, nil).Once()
 
 		err := handler.CreateProduct(c)
@@ -609,7 +643,54 @@ func TestInventoryHandler_CreateProduct(t *testing.T) {
 		mockService := new(MockInventoryService)
 		handler := inventory.NewInventoryHandler(mockService)
 
-		reqBytes, _ := json.Marshal(inventory.CreateProductRequest{Name: "   ", BasePrice: 50})
+		reqBytes, _ := json.Marshal(inventory.CreateProductRequest{Name: "   ", BasePrice: decimal.NewFromInt(50)})
+		req := httptest.NewRequest(http.MethodPost, "/products", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := handler.CreateProduct(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("validation_failed_negative_base_price", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockInventoryService)
+		handler := inventory.NewInventoryHandler(mockService)
+
+		reqBytes, _ := json.Marshal(inventory.CreateProductRequest{
+			Name:      "Chompa Andina",
+			BasePrice: decimal.RequireFromString("-10.00"),
+		})
+		req := httptest.NewRequest(http.MethodPost, "/products", bytes.NewReader(reqBytes))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := handler.CreateProduct(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("validation_failed_negative_variant_additional_price", func(t *testing.T) {
+		e := setupEcho()
+		mockService := new(MockInventoryService)
+		handler := inventory.NewInventoryHandler(mockService)
+
+		reqBytes, _ := json.Marshal(inventory.CreateProductRequest{
+			Name:      "Chompa Andina",
+			BasePrice: decimal.RequireFromString("50.00"),
+			Variants: []inventory.CreateVariantInput{
+				{StockQuantity: 5, AdditionalPrice: decimal.RequireFromString("-1.50")},
+			},
+		})
 		req := httptest.NewRequest(http.MethodPost, "/products", bytes.NewReader(reqBytes))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
 		rec := httptest.NewRecorder()

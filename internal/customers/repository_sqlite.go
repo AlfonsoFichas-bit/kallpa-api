@@ -10,18 +10,18 @@ import (
 	"kallpa-api/internal/domain"
 )
 
-// CustomerPGRepository handles database operations for customers.
-type CustomerPGRepository struct {
+// CustomerGormRepository handles database operations for customers.
+type CustomerGormRepository struct {
 	db *gorm.DB
 }
 
-// NewCustomerRepository creates a new instance of CustomerPGRepository.
-func NewCustomerRepository(db *gorm.DB) *CustomerPGRepository {
-	return &CustomerPGRepository{db: db}
+// NewCustomerRepository creates a new instance of CustomerGormRepository.
+func NewCustomerRepository(db *gorm.DB) *CustomerGormRepository {
+	return &CustomerGormRepository{db: db}
 }
 
 // FindByTelegramID retrieves a customer for a given store by their Telegram ID.
-func (r *CustomerPGRepository) FindByTelegramID(ctx context.Context, storeID, telegramID int64) (*domain.Customer, error) {
+func (r *CustomerGormRepository) FindByTelegramID(ctx context.Context, storeID, telegramID int64) (*domain.Customer, error) {
 	var customer domain.Customer
 	err := r.db.WithContext(ctx).Preload("TelegramIdentity").
 		Where("store_id = ? AND telegram_id = ?", storeID, telegramID).
@@ -40,7 +40,7 @@ func (r *CustomerPGRepository) FindByTelegramID(ctx context.Context, storeID, te
 // UpsertByTelegramID creates or updates a customer linked to a Telegram ID idempotently.
 // It preserves an already-enriched customer FullName (e.g., learned via <memoria> or PATCH)
 // while still updating FullName when it matched the previous Telegram FirstName or was empty.
-func (r *CustomerPGRepository) UpsertByTelegramID(ctx context.Context, storeID, telegramID int64, name string) (*domain.Customer, error) {
+func (r *CustomerGormRepository) UpsertByTelegramID(ctx context.Context, storeID, telegramID int64, name string) (*domain.Customer, error) {
 	var customer *domain.Customer
 	trimmedName := strings.TrimSpace(name)
 
@@ -113,7 +113,7 @@ func (r *CustomerPGRepository) UpsertByTelegramID(ctx context.Context, storeID, 
 
 // SyncTelegramIdentity upserts a Telegram user's identity metadata (first_name, username, language_code)
 // without overwriting an existing customer's profile fields.
-func (r *CustomerPGRepository) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
+func (r *CustomerGormRepository) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
 	if telegramID == 0 {
 		return nil
 	}
@@ -162,7 +162,7 @@ func (r *CustomerPGRepository) SyncTelegramIdentity(ctx context.Context, telegra
 }
 
 // ListByStore retrieves customers for a given store ordered by highest LTV first, optionally filtered by status.
-func (r *CustomerPGRepository) ListByStore(ctx context.Context, storeID int64, status string) ([]domain.Customer, error) {
+func (r *CustomerGormRepository) ListByStore(ctx context.Context, storeID int64, status string) ([]domain.Customer, error) {
 	var customers []domain.Customer
 	q := r.db.WithContext(ctx).Preload("TelegramIdentity").Where("store_id = ?", storeID)
 	trimmedStatus := strings.ToLower(strings.TrimSpace(status))
@@ -179,7 +179,7 @@ func (r *CustomerPGRepository) ListByStore(ctx context.Context, storeID int64, s
 }
 
 // GetByID retrieves a customer by ID.
-func (r *CustomerPGRepository) GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error) {
+func (r *CustomerGormRepository) GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error) {
 	var customer domain.Customer
 	err := r.db.WithContext(ctx).
 		Preload("TelegramIdentity").
@@ -195,7 +195,7 @@ func (r *CustomerPGRepository) GetByID(ctx context.Context, storeID, customerID 
 }
 
 // UpdateProfile updates non-nil profile fields on an existing customer scoped to the given store.
-func (r *CustomerPGRepository) UpdateProfile(ctx context.Context, storeID, customerID int64, update ProfileUpdate) (*domain.Customer, error) {
+func (r *CustomerGormRepository) UpdateProfile(ctx context.Context, storeID, customerID int64, update ProfileUpdate) (*domain.Customer, error) {
 	var customer domain.Customer
 	err := r.db.WithContext(ctx).
 		Preload("TelegramIdentity").

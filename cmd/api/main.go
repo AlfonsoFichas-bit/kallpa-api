@@ -11,21 +11,24 @@ import (
 	"syscall"
 	"time"
 
+	"kallpa-api/internal/app"
 	"kallpa-api/internal/config"
 	kallpadomain "kallpa-api/internal/domain"
 	"kallpa-api/internal/platform/db"
-	kallpahttp "kallpa-api/internal/platform/http"
 	"kallpa-api/internal/platform/logger"
 )
 
 func main() {
-	// 1. Load config
-	cfg := config.Load()
+	// 1. Load and validate config
+	cfg, err := config.LoadAndValidate()
+	if err != nil {
+		log.Fatalf("Configuration validation failed: %v", err)
+	}
 
 	// 2. Initialize logger
 	logg := logger.Init(cfg.LogLevel)
 	slog.SetDefault(logg)
-	slog.Info("Starting Kallpa Go API", "port", cfg.Port)
+	slog.Info("Starting Kallpa Go API", "port", cfg.Port, "env", cfg.AppEnv)
 
 	// 3. Initialize database
 	database, err := db.Init(cfg.DBName)
@@ -51,12 +54,12 @@ func main() {
 		log.Fatalf("Database migration failed: %v", err)
 	}
 
-	// 4. Initialize HTTP router
-	router := kallpahttp.NewRouter(database, cfg)
+	// 4. Assemble application container & HTTP router
+	container := app.NewContainer(database, cfg)
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           router,
+		Handler:           container.Router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       cfg.ReadTimeout,
 		WriteTimeout:      cfg.WriteTimeout,
@@ -82,6 +85,10 @@ func main() {
 
 	if err := srv.Shutdown(ctx); err != nil {
 		slog.Error("Server forced to shutdown", "error", err)
+	}
+
+	if err := container.Close(); err != nil {
+		slog.Warn("Failed to close application resources cleanly", "error", err)
 	}
 
 	slog.Info("Server exiting")

@@ -158,7 +158,7 @@ func TestGetStore(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleStoreOwner}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(nil, errors.New("store not found"))
+		mockSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(nil, stores.ErrStoreNotFound)
 
 		err := h.GetStore(c)
 		assert.NoError(t, err)
@@ -282,5 +282,71 @@ func TestUpdateStore(t *testing.T) {
 		err := h.UpdateStore(c)
 		assert.NoError(t, err)
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+func TestStoreResponse_MasksBotTokenByRole(t *testing.T) {
+	rawBotToken := "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+	storeWithSecret := &domain.Store{
+		ID:       1,
+		Name:     "Kallpa Secret Store",
+		Slug:     "kallpa-secret",
+		BotToken: &rawBotToken,
+		Currency: "BOB",
+		IsActive: true,
+	}
+
+	t.Run("StoreOwner sees has_bot_token and masked preview, never plaintext bot_token", func(t *testing.T) {
+		e := echo.New()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+		stores.RegisterHandlers(e.Group("/v1"), h)
+
+		mockSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(storeWithSecret, nil).Once()
+
+		req := httptest.NewRequest(http.MethodGet, "/v1/stores/1", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.Router().Route(c)
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleStoreOwner})
+
+		assert.NoError(t, h.GetStore(c))
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.NotContains(t, rec.Body.String(), rawBotToken, "plaintext bot_token must never appear in response")
+		assert.NotContains(t, rec.Body.String(), `"bot_token"`, "bot_token JSON key must not appear in response")
+
+		var resp stores.StoreResponse
+		assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.HasBotToken)
+		if assert.NotNil(t, resp.BotTokenPreview) {
+			assert.Equal(t, "***...Dsaw", *resp.BotTokenPreview)
+		}
+	})
+
+	t.Run("SalesAgent sees has_bot_token without bot_token_preview or plaintext", func(t *testing.T) {
+		e := echo.New()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+
+		mockSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(storeWithSecret, nil).Once()
+
+		req := httptest.NewRequest(http.MethodGet, "/stores/1", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.GET("/stores/:id", h.GetStore)
+		e.Router().Route(c)
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleSalesAgent})
+
+		assert.NoError(t, h.GetStore(c))
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.NotContains(t, rec.Body.String(), rawBotToken)
+		assert.NotContains(t, rec.Body.String(), "bot_token_preview")
+
+		var resp stores.StoreResponse
+		assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.True(t, resp.HasBotToken)
+		assert.Nil(t, resp.BotTokenPreview)
 	})
 }

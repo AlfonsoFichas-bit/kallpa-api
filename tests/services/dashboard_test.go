@@ -18,8 +18,8 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 
 	t.Run("Success", func(t *testing.T) {
 		expectedResult := &dashboard.MetricsResult{
-			TotalIncome:   1234.56,
-			SalesToday:    345.50,
+			TotalIncome:   decimal.RequireFromString("1234.56"),
+			SalesToday:    decimal.RequireFromString("345.50"),
 			PendingOrders: 5,
 			LowStockCount: 2,
 		}
@@ -29,8 +29,8 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 		metrics, err := svc.GetDashboardMetrics(context.Background(), 1)
 		assert.NoError(t, err)
 		assert.NotNil(t, metrics)
-		assert.Equal(t, decimal.NewFromFloat(1234.56), metrics.TotalIncome)
-		assert.Equal(t, decimal.NewFromFloat(345.50), metrics.SalesToday)
+		assert.True(t, metrics.TotalIncome.Equal(decimal.RequireFromString("1234.56")))
+		assert.True(t, metrics.SalesToday.Equal(decimal.RequireFromString("345.50")))
 		assert.Equal(t, int64(5), metrics.PendingOrders)
 		assert.Equal(t, int64(2), metrics.LowStockCount)
 
@@ -50,7 +50,8 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 
 	t.Run("Zero Values", func(t *testing.T) {
 		expectedResult := &dashboard.MetricsResult{
-			TotalIncome:   0,
+			TotalIncome:   decimal.Zero,
+			SalesToday:    decimal.Zero,
 			PendingOrders: 0,
 		}
 
@@ -59,7 +60,7 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 		metrics, err := svc.GetDashboardMetrics(context.Background(), 1)
 		assert.NoError(t, err)
 		assert.NotNil(t, metrics)
-		assert.Equal(t, decimal.NewFromFloat(0), metrics.TotalIncome)
+		assert.True(t, metrics.TotalIncome.Equal(decimal.Zero))
 		assert.Equal(t, int64(0), metrics.PendingOrders)
 
 		mockRepo.AssertExpectations(t)
@@ -67,7 +68,7 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 
 	t.Run("Large Numbers", func(t *testing.T) {
 		expectedResult := &dashboard.MetricsResult{
-			TotalIncome:   999999.99,
+			TotalIncome:   decimal.RequireFromString("999999.99"),
 			PendingOrders: 1000,
 		}
 
@@ -76,7 +77,7 @@ func TestDashboardService_GetDashboardMetrics(t *testing.T) {
 		metrics, err := svc.GetDashboardMetrics(context.Background(), 1)
 		assert.NoError(t, err)
 		assert.NotNil(t, metrics)
-		assert.Equal(t, decimal.NewFromFloat(999999.99), metrics.TotalIncome)
+		assert.True(t, metrics.TotalIncome.Equal(decimal.RequireFromString("999999.99")))
 		assert.Equal(t, int64(1000), metrics.PendingOrders)
 
 		mockRepo.AssertExpectations(t)

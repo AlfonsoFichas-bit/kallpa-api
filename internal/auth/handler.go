@@ -40,8 +40,10 @@ func (h *AuthHandler) Login(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "invalid request payload"})
 	}
 
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "validation failed"})
+	if e := c.Echo(); e != nil && e.Validator != nil {
+		if err := e.Validator.Validate(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "validation failed"})
+		}
 	}
 
 	tokens, err := h.service.Login(c.Request().Context(), req.Email, req.Password)
@@ -62,8 +64,10 @@ func (h *AuthHandler) Refresh(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "invalid request payload"})
 	}
 
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "validation failed"})
+	if e := c.Echo(); e != nil && e.Validator != nil {
+		if err := e.Validator.Validate(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, ErrorResponse{Message: "validation failed"})
+		}
 	}
 
 	tokens, err := h.service.Refresh(c.Request().Context(), req.RefreshToken)

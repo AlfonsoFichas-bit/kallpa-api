@@ -16,6 +16,7 @@ import (
 
 	"kallpa-api/internal/auth"
 	"kallpa-api/internal/domain"
+	"kallpa-api/internal/sales"
 	"kallpa-api/internal/shipping"
 )
 
@@ -183,6 +184,32 @@ func TestAssignZone(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rec.Code) // ErrZoneNotFound mapped to 400
 	})
 
+	t.Run("Order Not Found", func(t *testing.T) {
+		mockSvc := new(MockShippingService)
+		h := shipping.NewShippingHandler(mockSvc)
+
+		reqBody := shipping.AssignZoneRequest{ZoneID: 2}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPost, "/orders/999/shipping", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		e.POST("/orders/:id/shipping", h.AssignZone)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		claims := &auth.CustomClaims{StoreID: &storeID}
+		c.Set(auth.ContextKeyUser, claims)
+
+		mockSvc.On("AssignZoneToOrderWithAddress", mock.Anything, storeID, int64(999), reqBody.ZoneID, (*string)(nil)).Return(sales.ErrOrderNotFound)
+
+		err := h.AssignZone(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
 	t.Run("Validation Failed", func(t *testing.T) {
 		mockSvc := new(MockShippingService)
 		h := shipping.NewShippingHandler(mockSvc)
@@ -216,7 +243,7 @@ func TestCreateZone(t *testing.T) {
 		eta := "30-45 min"
 		reqBody := shipping.CreateZoneRequest{
 			Name:          "North",
-			Price:         15.0,
+			Price:         decimal.RequireFromString("15.99"),
 			EstimatedTime: &eta,
 		}
 		jsonBody, _ := json.Marshal(reqBody)
@@ -233,7 +260,7 @@ func TestCreateZone(t *testing.T) {
 		expectedZone := &domain.DeliveryZone{
 			ID:            1,
 			Name:          "North",
-			Price:         decimal.NewFromFloat(15.0),
+			Price:         decimal.RequireFromString("15.99"),
 			EstimatedTime: &eta,
 		}
 
@@ -242,7 +269,9 @@ func TestCreateZone(t *testing.T) {
 			mock.Anything,
 			storeID,
 			reqBody.Name,
-			decimal.NewFromFloat(reqBody.Price),
+			mock.MatchedBy(func(d decimal.Decimal) bool {
+				return d.Equal(decimal.RequireFromString("15.99"))
+			}),
 			mock.MatchedBy(func(v *string) bool {
 				return v != nil && *v == eta
 			}),
@@ -259,7 +288,7 @@ func TestCreateZone(t *testing.T) {
 
 		reqBody := shipping.CreateZoneRequest{
 			Name:  "Promo Envío Gratis",
-			Price: 0,
+			Price: decimal.Zero,
 		}
 		jsonBody, _ := json.Marshal(reqBody)
 
@@ -272,9 +301,11 @@ func TestCreateZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		expectedZone := &domain.DeliveryZone{ID: 2, Name: "Promo Envío Gratis", Price: decimal.NewFromInt(0)}
+		expectedZone := &domain.DeliveryZone{ID: 2, Name: "Promo Envío Gratis", Price: decimal.Zero}
 
-		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(0), (*string)(nil)).Return(expectedZone, nil)
+		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, mock.MatchedBy(func(d decimal.Decimal) bool {
+			return d.Equal(decimal.Zero)
+		}), (*string)(nil)).Return(expectedZone, nil)
 
 		err := h.CreateZone(c)
 		assert.NoError(t, err)
@@ -287,7 +318,7 @@ func TestCreateZone(t *testing.T) {
 
 		reqBody := shipping.CreateZoneRequest{
 			Name:  "North",
-			Price: -5.0, // Fails min=0
+			Price: decimal.RequireFromString("-5.00"),
 		}
 		jsonBody, _ := json.Marshal(reqBody)
 
@@ -311,7 +342,7 @@ func TestCreateZone(t *testing.T) {
 
 		reqBody := shipping.CreateZoneRequest{
 			Name:  "North",
-			Price: 15.0,
+			Price: decimal.NewFromInt(15),
 		}
 		jsonBody, _ := json.Marshal(reqBody)
 
@@ -324,7 +355,9 @@ func TestCreateZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(reqBody.Price), (*string)(nil)).Return(nil, errors.New("db err"))
+		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, mock.MatchedBy(func(d decimal.Decimal) bool {
+			return d.Equal(decimal.NewFromInt(15))
+		}), (*string)(nil)).Return(nil, errors.New("db err"))
 
 		err := h.CreateZone(c)
 		assert.NoError(t, err)

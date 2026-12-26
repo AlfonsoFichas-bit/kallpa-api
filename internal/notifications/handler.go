@@ -2,11 +2,10 @@ package notifications
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/labstack/echo/v5"
 
-	"kallpa-api/internal/auth"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // Handler groups notification endpoints.
@@ -21,16 +20,16 @@ func NewHandler(service Service) *Handler {
 
 // ListNotifications handles GET /v1/notifications
 func (h *Handler) ListNotifications(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	unreadOnly := c.QueryParam("unread") == "true"
 
-	notifs, err := h.service.GetNotifications(c.Request().Context(), *claims.StoreID, unreadOnly)
+	notifs, err := h.service.GetNotifications(c.Request().Context(), storeID, unreadOnly)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching notifications"})
+		return httputil.WriteError(c, err, "error fetching notifications")
 	}
 
 	return c.JSON(http.StatusOK, notifs)
@@ -38,21 +37,18 @@ func (h *Handler) ListNotifications(c *echo.Context) error {
 
 // MarkAsRead handles PATCH /v1/notifications/:id/read
 func (h *Handler) MarkAsRead(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid notification id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid notification id")
+	if !ok {
+		return err
 	}
 
-	if err := h.service.MarkNotificationAsRead(c.Request().Context(), *claims.StoreID, id); err != nil {
-		if err.Error() == "notification not found" {
-			return c.JSON(http.StatusNotFound, map[string]string{"message": err.Error()})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error updating notification"})
+	if err := h.service.MarkNotificationAsRead(c.Request().Context(), storeID, id); err != nil {
+		return httputil.WriteError(c, err, "error updating notification")
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "notification marked as read"})

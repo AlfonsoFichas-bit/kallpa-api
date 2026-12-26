@@ -267,6 +267,38 @@ func TestAuthService_ValidateToken(t *testing.T) {
 		claims, err := svc.ValidateToken(tokens.RefreshToken)
 		assert.NoError(t, err)
 		assert.Equal(t, "refresh", claims.Type)
+		assert.Equal(t, "1", claims.Subject)
+		assert.NotNil(t, claims.IssuedAt)
+		assert.NotNil(t, claims.NotBefore)
+	})
+
+	t.Run("Rejects Non-HS256 Signing Algorithms", func(t *testing.T) {
+		now := time.Now()
+		claims := &auth.CustomClaims{
+			UserID: 1,
+			Role:   domain.RoleStoreOwner,
+			Type:   "access",
+			RegisteredClaims: jwt.RegisteredClaims{
+				Subject:   "1",
+				ExpiresAt: jwt.NewNumericDate(now.Add(15 * time.Minute)),
+				IssuedAt:  jwt.NewNumericDate(now),
+				NotBefore: jwt.NewNumericDate(now),
+			},
+		}
+
+		// 1. alg: "none" unsigned token
+		noneToken := jwt.NewWithClaims(jwt.SigningMethodNone, claims)
+		noneStr, err := noneToken.SignedString(jwt.UnsafeAllowNoneSignatureType)
+		assert.NoError(t, err)
+		_, err = svc.ValidateToken(noneStr)
+		assert.Error(t, err)
+
+		// 2. alg: "HS384" signed with the exact same secret must still be rejected
+		hs384Token := jwt.NewWithClaims(jwt.SigningMethodHS384, claims)
+		hs384Str, err := hs384Token.SignedString([]byte(testJWTSecret))
+		assert.NoError(t, err)
+		_, err = svc.ValidateToken(hs384Str)
+		assert.Error(t, err)
 	})
 }
 

@@ -153,3 +153,53 @@ func TestStoreService_UpdateStore(t *testing.T) {
 		mockRepo.AssertExpectations(t)
 	})
 }
+
+func TestStoreService_GetActiveByBotToken(t *testing.T) {
+	t.Run("Success - Trims Token And Returns Active Store", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		tok := "123456:ABC-DEF"
+		expected := &domain.Store{ID: 7, Name: "Kallpa Bot Store", BotToken: &tok, IsActive: true}
+		mockRepo.On("GetActiveByBotToken", mock.Anything, tok).Return(expected, nil).Once()
+
+		store, err := svc.GetActiveByBotToken(context.Background(), "  123456:ABC-DEF  ")
+		assert.NoError(t, err)
+		assert.Equal(t, expected, store)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Empty Token Returns ErrStoreNotFound Without Hitting Repo", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		store, err := svc.GetActiveByBotToken(context.Background(), "   ")
+		assert.ErrorIs(t, err, stores.ErrStoreNotFound)
+		assert.Nil(t, store)
+		mockRepo.AssertNotCalled(t, "GetActiveByBotToken", mock.Anything, mock.Anything)
+	})
+
+	t.Run("Unknown Token Returns ErrStoreNotFound", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		mockRepo.On("GetActiveByBotToken", mock.Anything, "unknown").Return(nil, nil).Once()
+
+		store, err := svc.GetActiveByBotToken(context.Background(), "unknown")
+		assert.ErrorIs(t, err, stores.ErrStoreNotFound)
+		assert.Nil(t, store)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Repository Error Propagated", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		mockRepo.On("GetActiveByBotToken", mock.Anything, "tok").Return(nil, errors.New("db fail")).Once()
+
+		store, err := svc.GetActiveByBotToken(context.Background(), "tok")
+		assert.Error(t, err)
+		assert.Nil(t, store)
+		mockRepo.AssertExpectations(t)
+	})
+}

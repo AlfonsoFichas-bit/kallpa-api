@@ -5,7 +5,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"kallpa-api/internal/auth"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // Handler groups dashboard endpoints.
@@ -20,14 +20,14 @@ func NewHandler(service Service) *Handler {
 
 // GetMetrics handles GET /v1/dashboard/metrics
 func (h *Handler) GetMetrics(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	metrics, err := h.service.GetDashboardMetrics(c.Request().Context(), *claims.StoreID)
+	metrics, err := h.service.GetDashboardMetrics(c.Request().Context(), storeID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching metrics"})
+		return httputil.WriteError(c, err, "error fetching metrics")
 	}
 
 	return c.JSON(http.StatusOK, metrics)

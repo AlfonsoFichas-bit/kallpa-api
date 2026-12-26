@@ -19,33 +19,50 @@ func TestProductRepository_LowStockQuery(t *testing.T) {
 	)
 	repo := inventory.NewProductRepository(db)
 
-	// Create a product with store ID 1
+	// Active product in store 1
 	product := &domain.Product{Name: "Low Stock Product", BasePrice: decimal.NewFromInt(50), Status: "active", StoreID: 1}
-	err := db.Create(product).Error
-	assert.NoError(t, err)
+	assert.NoError(t, db.Create(product).Error)
 
-	// Create variants with low stock
-	variant1 := &domain.ProductVariant{
+	//Inactive product in store 1 (must be excluded so low-stock matches dashboard KPI)
+	inactiveProduct := &domain.Product{Name: "Inactive Product", BasePrice: decimal.NewFromInt(50), Status: "inactive", StoreID: 1}
+	assert.NoError(t, db.Create(inactiveProduct).Error)
+
+	variantLow := &domain.ProductVariant{
 		ProductID:     product.ID,
 		SKU:           ptr("SKU001"),
-		StockQuantity: 2, // below threshold
+		StockQuantity: 2, // strictly below threshold
 	}
-	err = db.Create(variant1).Error
-	assert.NoError(t, err)
+	assert.NoError(t, db.Create(variantLow).Error)
 
-	variant2 := &domain.ProductVariant{
+	variantAtBoundary := &domain.ProductVariant{
+		ProductID:     product.ID,
+		SKU:           ptr("SKU-BOUNDARY"),
+		StockQuantity: 10, // equal to threshold 10 -> healthy (>= threshold)
+	}
+	assert.NoError(t, db.Create(variantAtBoundary).Error)
+
+	variantHigh := &domain.ProductVariant{
 		ProductID:     product.ID,
 		SKU:           ptr("SKU002"),
 		StockQuantity: 15, // above threshold
 	}
-	err = db.Create(variant2).Error
-	assert.NoError(t, err)
+	assert.NoError(t, db.Create(variantHigh).Error)
 
-	// Query low stock with threshold 10
+	variantInactive := &domain.ProductVariant{
+		ProductID:     inactiveProduct.ID,
+		SKU:           ptr("SKU-INACTIVE"),
+		StockQuantity: 1, // low stock, but inactive product
+	}
+	assert.NoError(t, db.Create(variantInactive).Error)
+
 	lowStock, err := repo.LowStockQuery(context.Background(), 1, 10)
 	assert.NoError(t, err)
-	assert.Len(t, lowStock, 1)
-	assert.Equal(t, variant1.ID, lowStock[0].ID)
+	if assert.Len(t, lowStock, 1) {
+		assert.Equal(t, variantLow.ID, lowStock[0].ID)
+		if assert.NotNil(t, lowStock[0].Product) {
+			assert.Equal(t, "Low Stock Product", lowStock[0].Product.Name)
+		}
+	}
 }
 
 func TestProductRepository_ToggleProductStatus(t *testing.T) {

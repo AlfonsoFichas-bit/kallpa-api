@@ -17,6 +17,11 @@ import (
 )
 
 func setupStoreData(t *testing.T) (*domain.Product, *domain.Customer) {
+	testDB.Exec("DELETE FROM notifications")
+	testDB.Exec("DELETE FROM ai_logs")
+	testDB.Exec("DELETE FROM chat_sessions")
+	testDB.Exec("DELETE FROM order_items")
+	testDB.Exec("DELETE FROM orders")
 	testDB.Exec("DELETE FROM product_variants")
 	testDB.Exec("DELETE FROM products")
 	testDB.Exec("DELETE FROM customers")

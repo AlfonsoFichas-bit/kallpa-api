@@ -5,24 +5,25 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
 	"kallpa-api/internal/domain"
 	"kallpa-api/internal/inventory"
 )
 
-// OrderPGRepository handles database operations for orders.
-type OrderPGRepository struct {
+// OrderGormRepository handles database operations for orders.
+type OrderGormRepository struct {
 	db *gorm.DB
 }
 
-// NewOrderRepository creates a new instance of OrderPGRepository.
-func NewOrderRepository(db *gorm.DB) *OrderPGRepository {
-	return &OrderPGRepository{db: db}
+// NewOrderRepository creates a new instance of OrderGormRepository.
+func NewOrderRepository(db *gorm.DB) *OrderGormRepository {
+	return &OrderGormRepository{db: db}
 }
 
 // ListOrders retrieves orders for a store with items and customer identity preloaded, optionally filtering by status.
-func (r *OrderPGRepository) ListOrders(ctx context.Context, storeID int64, status string) ([]domain.Order, error) {
+func (r *OrderGormRepository) ListOrders(ctx context.Context, storeID int64, status string) ([]domain.Order, error) {
 	var orders []domain.Order
 	q := r.db.WithContext(ctx).
 		Preload("Items").
@@ -37,8 +38,25 @@ func (r *OrderPGRepository) ListOrders(ctx context.Context, storeID int64, statu
 }
 
 // CreateOrder safely deduces stock and creates an order transactionally.
-func (r *OrderPGRepository) CreateOrder(ctx context.Context, order *domain.Order) error {
+func (r *OrderGormRepository) CreateOrder(ctx context.Context, order *domain.Order) error {
+	order.IdempotencyKey = normalizeIdempotencyKey(order.IdempotencyKey)
+
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if order.IdempotencyKey != nil {
+			var existing domain.Order
+			err := tx.Preload("Items").
+				Preload("Customer").
+				Where("store_id = ? AND idempotency_key = ?", order.StoreID, *order.IdempotencyKey).
+				First(&existing).Error
+			if err == nil {
+				*order = existing
+				return nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+
 		// 1. Deduct stock for all items
 		for _, item := range order.Items {
 			if item.ProductVariantID == nil {
@@ -82,7 +100,7 @@ func (r *OrderPGRepository) CreateOrder(ctx context.Context, order *domain.Order
 }
 
 // GetByID retrieves a specific order with its items and customer identity.
-func (r *OrderPGRepository) GetByID(ctx context.Context, storeID, orderID int64) (*domain.Order, error) {
+func (r *OrderGormRepository) GetByID(ctx context.Context, storeID, orderID int64) (*domain.Order, error) {
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Preload("Items").
@@ -99,28 +117,86 @@ func (r *OrderPGRepository) GetByID(ctx context.Context, storeID, orderID int64)
 	return &order, nil
 }
 
-// UpdateStatus changes the status of an order directly in DB.
-func (r *OrderPGRepository) UpdateStatus(ctx context.Context, storeID, orderID int64, newStatus domain.OrderStatus) error {
-	res := r.db.WithContext(ctx).Model(&domain.Order{}).
-		Where("store_id = ? AND id = ?", storeID, orderID).
-		Update("status", newStatus)
+// UpdateStatus changes the status of an order transactionally, restoring variant stock and customer LTV
+// when an active order transitions into cancelled or returned.
+func (r *OrderGormRepository) UpdateStatus(ctx context.Context, storeID, orderID int64, newStatus domain.OrderStatus) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var order domain.Order
+		if err := tx.Preload("Items").Where("store_id = ? AND id = ?", storeID, orderID).First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrOrderNotFound
+			}
+			return err
+		}
 
-	if res.Error != nil {
-		return res.Error
+		prevStatus := order.Status
+		if prevStatus == newStatus {
+			return nil
+		}
+
+		restoresInventory := (newStatus == domain.OrderStatusCancelled || newStatus == domain.OrderStatusReturned) &&
+			prevStatus != domain.OrderStatusCancelled &&
+			prevStatus != domain.OrderStatusReturned
+
+		if restoresInventory {
+			for _, item := range order.Items {
+				if item.ProductVariantID == nil || item.Quantity <= 0 {
+					continue
+				}
+				if err := tx.Model(&domain.ProductVariant{}).
+					Where("id = ?", *item.ProductVariantID).
+					Update("stock_quantity", gorm.Expr("stock_quantity + ?", item.Quantity)).Error; err != nil {
+					return err
+				}
+			}
+
+			if isPaidOrderLifecycleStatus(prevStatus) {
+				var customer domain.Customer
+				err := tx.Where("store_id = ? AND id = ?", storeID, order.CustomerID).First(&customer).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				if err == nil {
+					adjustedLTV := customer.LTV.Sub(order.Total)
+					if adjustedLTV.IsNegative() {
+						adjustedLTV = decimal.Zero
+					}
+					if err := tx.Model(&customer).Update("ltv", adjustedLTV).Error; err != nil {
+						return err
+					}
+				}
+			}
+		}
+
+		return tx.Model(&order).Update("status", newStatus).Error
+	})
+}
+
+func isPaidOrderLifecycleStatus(status domain.OrderStatus) bool {
+	return status == domain.OrderStatusPaid ||
+		status == domain.OrderStatusProcessing ||
+		status == domain.OrderStatusShipped ||
+		status == domain.OrderStatusDelivered
+}
+
+func normalizeIdempotencyKey(key *string) *string {
+	if key == nil {
+		return nil
 	}
-	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+	trimmed := strings.TrimSpace(*key)
+	if trimmed == "" {
+		return nil
 	}
-	return nil
+	return &trimmed
 }
 
 // Update saves an existing order's scalar columns without cascading into preloaded associations.
-func (r *OrderPGRepository) Update(ctx context.Context, order *domain.Order) error {
+func (r *OrderGormRepository) Update(ctx context.Context, order *domain.Order) error {
 	return r.db.WithContext(ctx).Omit("Items", "Customer").Save(order).Error
 }
 
 // FindLatestDraftByCustomer finds the most recent draft order for a given customer.
-func (r *OrderPGRepository) FindLatestDraftByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+func (r *OrderGormRepository) FindLatestDraftByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Where("store_id = ? AND customer_id = ? AND status = ?", storeID, customerID, domain.OrderStatusDraft).
@@ -138,7 +214,7 @@ func (r *OrderPGRepository) FindLatestDraftByCustomer(ctx context.Context, store
 
 // FindLatestOpenByCustomer finds the most recent open order for a customer in a store,
 // prioritizing pending_payment orders first with fallback to draft orders.
-func (r *OrderPGRepository) FindLatestOpenByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+func (r *OrderGormRepository) FindLatestOpenByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Preload("Items").
@@ -163,12 +239,15 @@ func (r *OrderPGRepository) FindLatestOpenByCustomer(ctx context.Context, storeI
 
 // ConfirmPayment atomically marks an order as paid, stores an optional payment proof URL,
 // increments the customer's LTV by the order total, and promotes the customer status to "active".
-func (r *OrderPGRepository) ConfirmPayment(ctx context.Context, storeID, orderID int64, proofURL string) (*domain.Order, error) {
+func (r *OrderGormRepository) ConfirmPayment(ctx context.Context, storeID, orderID int64, proofURL string) (*domain.Order, error) {
 	var confirmed *domain.Order
 
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var order domain.Order
 		if err := tx.Preload("Items").Where("store_id = ? AND id = ?", storeID, orderID).First(&order).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrOrderNotFound
+			}
 			return err
 		}
 
@@ -213,7 +292,7 @@ func (r *OrderPGRepository) ConfirmPayment(ctx context.Context, storeID, orderID
 }
 
 // FindByIdempotencyKey checks if an order already exists with the given key.
-func (r *OrderPGRepository) FindByIdempotencyKey(ctx context.Context, storeID int64, key string) (*domain.Order, error) {
+func (r *OrderGormRepository) FindByIdempotencyKey(ctx context.Context, storeID int64, key string) (*domain.Order, error) {
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Preload("Items").

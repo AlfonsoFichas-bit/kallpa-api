@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"gorm.io/datatypes"
-
 	"kallpa-api/internal/ai"
 	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
@@ -58,6 +56,7 @@ type StoreReader interface {
 // Service defines business operations for conversational flow.
 type Service interface {
 	ProcessMessage(ctx context.Context, req *MessageRequest) (*MessageResponse, error)
+	ResetSession(ctx context.Context, storeID, telegramUserID int64) (bool, error)
 }
 
 // ServiceOption configures optional collaborators on the chat Service.
@@ -242,12 +241,12 @@ func (s *service) ProcessMessage(ctx context.Context, req *MessageRequest) (*Mes
 				contextData[k] = v
 			}
 			if encoded, marshalErr := json.Marshal(contextData); marshalErr == nil {
-				session.ContextData = datatypes.JSON(encoded)
+				session.ContextData = domain.JSON(encoded)
 			}
 		}
 	}
 
-	// 6. Process <crear_pedido>, legacy confirm_order intent, and <qr>
+	// 6. Process <crear_pedido> and <qr>
 	finalReply := aiResult.Reply
 	intent := strings.TrimSpace(aiResult.Intent)
 	if intent == "" {
@@ -283,34 +282,7 @@ func (s *service) ProcessMessage(ctx context.Context, req *MessageRequest) (*Mes
 			}
 		}
 	} else if intent == "confirm_order" {
-		// Backward-compatible fallback for deterministic DummyProvider flows without <crear_pedido> tags
-		variantID := int64(1)
-		orderReq := &domain.Order{
-			CustomerID: customer.ID,
-			Items: []domain.OrderItem{
-				{ProductVariantID: &variantID, Quantity: 1},
-			},
-		}
-
-		createdOrder, createErr := s.salesSvc.CreateOrder(ctx, req.StoreID, orderReq)
-		if createErr != nil {
-			if errors.Is(createErr, inventory.ErrInsufficientStock) {
-				finalReply = "Lo siento, no hay suficiente stock disponible para tu pedido."
-			} else {
-				finalReply = "Lo siento, ocurrió un error al procesar tu pedido."
-			}
-			intent = "order_failed"
-		} else if createdOrder != nil {
-			activeOrder = createdOrder
-			orderID = &createdOrder.ID
-			if storeQRURL != "" {
-				qrCopy := storeQRURL
-				qrURL = &qrCopy
-			} else {
-				fallbackQR := "https://example.com/qr"
-				qrURL = &fallbackQR
-			}
-		}
+		slog.Warn("AI returned confirm_order intent without order items; skipping order creation", "store_id", req.StoreID, "customer_id", customer.ID)
 	}
 
 	if aiResult.RequestStaticQR && qrURL == nil && intent != "order_failed" {
@@ -369,6 +341,32 @@ func (s *service) ProcessMessage(ctx context.Context, req *MessageRequest) (*Mes
 		RequiresConfirmation: requiresConfirmation,
 		QRURL:                qrURL,
 	}, nil
+}
+
+// ResetSession deactivates all active chat sessions for a Telegram customer in the store.
+// Returns (true, nil) if an active session existed and was deactivated, or (false, nil) if none existed.
+func (s *service) ResetSession(ctx context.Context, storeID, telegramUserID int64) (bool, error) {
+	customer, err := s.customerSvc.FindByTelegramID(ctx, storeID, telegramUserID)
+	if err != nil {
+		return false, err
+	}
+	if customer == nil {
+		return false, nil
+	}
+
+	session, err := s.repo.GetActiveSession(ctx, storeID, customer.ID)
+	if err != nil {
+		return false, err
+	}
+	if session == nil {
+		return false, nil
+	}
+
+	if err := s.repo.DeactivateActiveSessions(ctx, storeID, customer.ID); err != nil {
+		return false, err
+	}
+
+	return true, nil
 }
 
 //nolint:misspell // Spanish user-facing messages
@@ -536,7 +534,7 @@ func memoryValueToString(v any) (string, bool) {
 	}
 }
 
-func extractCustomSystemPrompt(settings datatypes.JSON) string {
+func extractCustomSystemPrompt(settings domain.JSON) string {
 	if len(settings) == 0 {
 		return ""
 	}

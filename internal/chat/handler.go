@@ -5,7 +5,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"kallpa-api/internal/auth"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // Handler groups chat endpoints.
@@ -20,27 +20,22 @@ func NewHandler(service Service) *Handler {
 
 // ProcessMessage handles POST /v1/conversations/message
 func (h *Handler) ProcessMessage(c *echo.Context) error {
-	// Although the Telegram bot client calls this, it should still be authenticated
-	// to ensure it belongs to the correct store and acts legitimately.
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	var req MessageRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request payload"})
-	}
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request payload"); !ok {
+		return err
 	}
 
-	// Security: Override StoreID with token StoreID to prevent cross-tenant impersonation
-	req.StoreID = *claims.StoreID
+	// Security: Override StoreID with resolved authenticated StoreID to prevent cross-tenant impersonation
+	req.StoreID = storeID
 
 	res, err := h.service.ProcessMessage(c.Request().Context(), &req)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error processing message"})
+		return httputil.WriteError(c, err, "error processing message")
 	}
 
 	return c.JSON(http.StatusOK, res)

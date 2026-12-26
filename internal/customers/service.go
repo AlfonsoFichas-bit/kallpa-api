@@ -10,6 +10,7 @@ import (
 type CustomerService interface {
 	FindByTelegramID(ctx context.Context, storeID, telegramID int64) (*domain.Customer, error)
 	UpsertCustomerFromTelegram(ctx context.Context, storeID, telegramID int64, name string) (*domain.Customer, error)
+	SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error
 	GetCustomers(ctx context.Context, storeID int64, status string) ([]domain.Customer, error)
 	GetCustomer(ctx context.Context, storeID, id int64) (*domain.Customer, error)
 	UpdateProfile(ctx context.Context, storeID, customerID int64, update ProfileUpdate) (*domain.Customer, error)
@@ -34,6 +35,11 @@ func (s *service) UpsertCustomerFromTelegram(ctx context.Context, storeID, teleg
 	return s.repo.UpsertByTelegramID(ctx, storeID, telegramID, name)
 }
 
+// SyncTelegramIdentity updates Telegram user metadata (first_name, username, language_code) directly via the repository contract.
+func (s *service) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
+	return s.repo.SyncTelegramIdentity(ctx, telegramID, firstName, username, languageCode)
+}
+
 // GetCustomers returns a list of customers, optionally filtered.
 func (s *service) GetCustomers(ctx context.Context, storeID int64, status string) ([]domain.Customer, error) {
 	return s.repo.ListByStore(ctx, storeID, status)
@@ -50,16 +56,4 @@ func (s *service) UpdateProfile(ctx context.Context, storeID, customerID int64, 
 		return s.repo.GetByID(ctx, storeID, customerID)
 	}
 	return s.repo.UpdateProfile(ctx, storeID, customerID, update)
-}
-
-type telegramIdentitySyncRepo interface {
-	SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error
-}
-
-// SyncTelegramIdentity updates Telegram user metadata (first_name, username, language_code) when supported by the underlying repository.
-func (s *service) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
-	if syncer, ok := s.repo.(telegramIdentitySyncRepo); ok {
-		return syncer.SyncTelegramIdentity(ctx, telegramID, firstName, username, languageCode)
-	}
-	return nil
 }

@@ -29,5 +29,5 @@ type Customer struct {
 	Status    string          `json:"status" gorm:"type:varchar(20);default:'lead'"`
 	CreatedAt time.Time       `json:"created_at"`
 
-	TelegramIdentity *TelegramIdentity `json:"telegram_identity,omitempty" gorm:"foreignKey:TelegramID;references:TelegramID"`
+	TelegramIdentity *TelegramIdentity `json:"telegram_identity,omitempty" gorm:"foreignKey:TelegramID;references:TelegramID;constraint:-"`
 }

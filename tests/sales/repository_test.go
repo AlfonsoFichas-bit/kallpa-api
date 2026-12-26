@@ -255,6 +255,168 @@ func TestOrderRepository_ConfirmPayment(t *testing.T) {
 	}
 }
 
+func TestOrderRepository_CancelAndReturnRestoreStockAndLTV(t *testing.T) {
+	db := repositories.SetupRepoDB(t,
+		&domain.Customer{},
+		&domain.Product{},
+		&domain.ProductVariant{},
+		&domain.Order{},
+		&domain.OrderItem{},
+	)
+	repo := sales.NewOrderRepository(db)
+	ctx := context.Background()
+
+	customer := &domain.Customer{
+		StoreID: 1,
+		Status:  "lead",
+		LTV:     decimal.Zero,
+	}
+	assert.NoError(t, db.Create(customer).Error)
+
+	product := &domain.Product{StoreID: 1, Name: "Polera Kallpa", BasePrice: decimal.NewFromInt(80)}
+	assert.NoError(t, db.Create(product).Error)
+
+	variant := &domain.ProductVariant{ProductID: product.ID, SKU: ptr("POL-M"), StockQuantity: 10}
+	assert.NoError(t, db.Create(variant).Error)
+
+	// 1. Create pending_payment order for 3 units -> stock becomes 7
+	order1 := &domain.Order{
+		StoreID:    1,
+		CustomerID: customer.ID,
+		Status:     domain.OrderStatusPendingPayment,
+		Subtotal:   decimal.NewFromInt(240),
+		Total:      decimal.NewFromInt(240),
+		Items: []domain.OrderItem{
+			{
+				ProductVariantID: &variant.ID,
+				Quantity:         3,
+				UnitPrice:        decimal.NewFromInt(80),
+				TotalLine:        decimal.NewFromInt(240),
+			},
+		},
+	}
+	assert.NoError(t, repo.CreateOrder(ctx, order1))
+
+	var checkVariant domain.ProductVariant
+	assert.NoError(t, db.First(&checkVariant, variant.ID).Error)
+	assert.Equal(t, 7, checkVariant.StockQuantity)
+
+	// Cancelling unpaid order restores stock back to 10 without changing LTV
+	assert.NoError(t, repo.UpdateStatus(ctx, 1, order1.ID, domain.OrderStatusCancelled))
+	// Idempotent second cancel must NOT double-restore stock
+	assert.NoError(t, repo.UpdateStatus(ctx, 1, order1.ID, domain.OrderStatusCancelled))
+
+	assert.NoError(t, db.First(&checkVariant, variant.ID).Error)
+	assert.Equal(t, 10, checkVariant.StockQuantity)
+
+	// 2. Create paid order (via ConfirmPayment) for 2 units -> stock = 8, LTV = 160
+	order2 := &domain.Order{
+		StoreID:    1,
+		CustomerID: customer.ID,
+		Status:     domain.OrderStatusPendingPayment,
+		Subtotal:   decimal.NewFromInt(160),
+		Total:      decimal.NewFromInt(160),
+		Items: []domain.OrderItem{
+			{
+				ProductVariantID: &variant.ID,
+				Quantity:         2,
+				UnitPrice:        decimal.NewFromInt(80),
+				TotalLine:        decimal.NewFromInt(160),
+			},
+		},
+	}
+	assert.NoError(t, repo.CreateOrder(ctx, order2))
+	_, err := repo.ConfirmPayment(ctx, 1, order2.ID, "")
+	assert.NoError(t, err)
+
+	var checkCustomer domain.Customer
+	assert.NoError(t, db.First(&checkCustomer, customer.ID).Error)
+	assert.True(t, checkCustomer.LTV.Equal(decimal.NewFromInt(160)))
+
+	// Ship and then mark returned -> stock restored back to 10 and LTV reversed back to 0
+	assert.NoError(t, repo.UpdateStatus(ctx, 1, order2.ID, domain.OrderStatusShipped))
+	assert.NoError(t, repo.UpdateStatus(ctx, 1, order2.ID, domain.OrderStatusReturned))
+
+	assert.NoError(t, db.First(&checkVariant, variant.ID).Error)
+	assert.Equal(t, 10, checkVariant.StockQuantity)
+
+	assert.NoError(t, db.First(&checkCustomer, customer.ID).Error)
+	assert.True(t, checkCustomer.LTV.Equal(decimal.Zero), "expected LTV 0 after returned order, got %s", checkCustomer.LTV)
+}
+
+func TestOrderRepository_MultiTenantCompositeIdempotencyKey(t *testing.T) {
+	db := repositories.SetupRepoDB(t,
+		&domain.Customer{},
+		&domain.Product{},
+		&domain.ProductVariant{},
+		&domain.Order{},
+		&domain.OrderItem{},
+	)
+	repo := sales.NewOrderRepository(db)
+	ctx := context.Background()
+
+	custStore1 := &domain.Customer{StoreID: 1}
+	custStore2 := &domain.Customer{StoreID: 2}
+	assert.NoError(t, db.Create(custStore1).Error)
+	assert.NoError(t, db.Create(custStore2).Error)
+
+	prod1 := &domain.Product{StoreID: 1, Name: "Prod 1", BasePrice: decimal.NewFromInt(50)}
+	prod2 := &domain.Product{StoreID: 2, Name: "Prod 2", BasePrice: decimal.NewFromInt(70)}
+	assert.NoError(t, db.Create(prod1).Error)
+	assert.NoError(t, db.Create(prod2).Error)
+
+	var1 := &domain.ProductVariant{ProductID: prod1.ID, StockQuantity: 5}
+	var2 := &domain.ProductVariant{ProductID: prod2.ID, StockQuantity: 5}
+	assert.NoError(t, db.Create(var1).Error)
+	assert.NoError(t, db.Create(var2).Error)
+
+	sharedKey := "checkout-req-001"
+
+	orderStore1 := &domain.Order{
+		StoreID:        1,
+		CustomerID:     custStore1.ID,
+		IdempotencyKey: &sharedKey,
+		Subtotal:       decimal.NewFromInt(50),
+		Total:          decimal.NewFromInt(50),
+		Items: []domain.OrderItem{
+			{ProductVariantID: &var1.ID, Quantity: 1, UnitPrice: decimal.NewFromInt(50), TotalLine: decimal.NewFromInt(50)},
+		},
+	}
+	assert.NoError(t, repo.CreateOrder(ctx, orderStore1))
+
+	// Duplicate key within store 1 returns existing order without deducting stock a second time
+	dupStore1 := &domain.Order{
+		StoreID:        1,
+		CustomerID:     custStore1.ID,
+		IdempotencyKey: &sharedKey,
+		Subtotal:       decimal.NewFromInt(50),
+		Total:          decimal.NewFromInt(50),
+		Items: []domain.OrderItem{
+			{ProductVariantID: &var1.ID, Quantity: 1, UnitPrice: decimal.NewFromInt(50), TotalLine: decimal.NewFromInt(50)},
+		},
+	}
+	assert.NoError(t, repo.CreateOrder(ctx, dupStore1))
+	assert.Equal(t, orderStore1.ID, dupStore1.ID)
+
+	var reloadedVar1 domain.ProductVariant
+	assert.NoError(t, db.First(&reloadedVar1, var1.ID).Error)
+	assert.Equal(t, 4, reloadedVar1.StockQuantity)
+
+	// Same idempotency key on Store 2 MUST succeed independently without cross-tenant collision
+	orderStore2 := &domain.Order{
+		StoreID:        2,
+		CustomerID:     custStore2.ID,
+		IdempotencyKey: &sharedKey,
+		Subtotal:       decimal.NewFromInt(70),
+		Total:          decimal.NewFromInt(70),
+		Items: []domain.OrderItem{
+			{ProductVariantID: &var2.ID, Quantity: 1, UnitPrice: decimal.NewFromInt(70), TotalLine: decimal.NewFromInt(70)},
+		},
+	}
+	assert.NoError(t, repo.CreateOrder(ctx, orderStore2))
+	assert.NotEqual(t, orderStore1.ID, orderStore2.ID)
+}
+
 func ptr(v string) *string {
 	p := v
 	return &p

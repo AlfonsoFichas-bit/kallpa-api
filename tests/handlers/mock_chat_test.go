@@ -18,3 +18,8 @@ func (m *MockChatService) ProcessMessage(ctx context.Context, req *chat.MessageR
 	}
 	return nil, args.Error(1)
 }
+
+func (m *MockChatService) ResetSession(ctx context.Context, storeID, telegramUserID int64) (bool, error) {
+	args := m.Called(ctx, storeID, telegramUserID)
+	return args.Bool(0), args.Error(1)
+}

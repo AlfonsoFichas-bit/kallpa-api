@@ -26,13 +26,13 @@ func TestDashboardRepository_GetMetrics(t *testing.T) {
 	customer := &domain.Customer{StoreID: 1}
 	assert.NoError(t, db.Create(customer).Error)
 
-	// Create 2 paid orders today (total = 200 today)
-	for i := 0; i < 2; i++ {
+	// Create 3 paid orders today with fractional cents (19.99 * 3 = 59.97 exact, which drifts in float64)
+	for i := 0; i < 3; i++ {
 		order := &domain.Order{
 			StoreID:    1,
 			CustomerID: customer.ID,
 			Status:     domain.OrderStatusPaid,
-			Total:      decimal.NewFromInt(100),
+			Total:      decimal.RequireFromString("19.99"),
 		}
 		assert.NoError(t, db.Create(order).Error)
 	}
@@ -42,7 +42,7 @@ func TestDashboardRepository_GetMetrics(t *testing.T) {
 		StoreID:    1,
 		CustomerID: customer.ID,
 		Status:     domain.OrderStatusPaid,
-		Total:      decimal.NewFromInt(100),
+		Total:      decimal.RequireFromString("100.03"),
 		CreatedAt:  time.Now().UTC().Add(-48 * time.Hour),
 	}
 	assert.NoError(t, db.Create(historicalOrder).Error)
@@ -75,9 +75,9 @@ func TestDashboardRepository_GetMetrics(t *testing.T) {
 	metrics, err := repo.GetMetrics(context.Background(), 1)
 	assert.NoError(t, err)
 	if assert.NotNil(t, metrics) {
-		assert.Equal(t, int64(3), metrics.PendingOrders)
-		assert.Equal(t, float64(300), metrics.TotalIncome)
-		assert.Equal(t, float64(200), metrics.SalesToday)
+		assert.Equal(t, int64(4), metrics.PendingOrders)
+		assert.True(t, metrics.TotalIncome.Equal(decimal.RequireFromString("160.00")), "expected TotalIncome 160.00, got %s", metrics.TotalIncome)
+		assert.True(t, metrics.SalesToday.Equal(decimal.RequireFromString("59.97")), "expected SalesToday 59.97, got %s", metrics.SalesToday)
 		assert.Equal(t, int64(2), metrics.LowStockCount)
 	}
 }

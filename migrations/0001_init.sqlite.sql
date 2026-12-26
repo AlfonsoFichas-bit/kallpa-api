@@ -15,6 +15,8 @@ CREATE TABLE stores (
     updated_at DATETIME
 );
 
+CREATE INDEX idx_stores_bot_token ON stores(bot_token);
+
 CREATE TABLE users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     store_id INTEGER REFERENCES stores(id),
@@ -105,9 +107,10 @@ CREATE TABLE orders (
     shipping_address TEXT,
     payment_proof_url TEXT,
     notes TEXT,
-    idempotency_key VARCHAR(255) UNIQUE,
+    idempotency_key VARCHAR(255),
     created_at DATETIME,
-    updated_at DATETIME
+    updated_at DATETIME,
+    UNIQUE (store_id, idempotency_key)
 );
 
 CREATE TABLE order_items (

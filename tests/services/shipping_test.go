@@ -201,7 +201,7 @@ func TestShippingService_DeleteZone(t *testing.T) {
 	})
 
 	t.Run("Not Found", func(t *testing.T) {
-		mockRepo.On("DeleteZone", mock.Anything, int64(1), int64(2)).Return(errors.New("record not found")).Once()
+		mockRepo.On("DeleteZone", mock.Anything, int64(1), int64(2)).Return(shipping.ErrZoneNotFound).Once()
 
 		err := svc.DeleteZone(context.Background(), 1, 2)
 		assert.ErrorIs(t, err, shipping.ErrZoneNotFound)

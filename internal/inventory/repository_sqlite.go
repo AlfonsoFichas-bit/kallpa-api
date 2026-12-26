@@ -12,20 +12,20 @@ import (
 )
 
 // ErrInsufficientStock is returned when a stock update would result in negative quantity.
-var ErrInsufficientStock = errors.New("insufficient stock")
+var ErrInsufficientStock = domain.NewConflict("insufficient stock")
 
-// ProductPGRepository handles database operations for inventory.
-type ProductPGRepository struct {
+// ProductGormRepository handles database operations for inventory.
+type ProductGormRepository struct {
 	db *gorm.DB
 }
 
-// NewProductRepository creates a new instance of ProductPGRepository.
-func NewProductRepository(db *gorm.DB) *ProductPGRepository {
-	return &ProductPGRepository{db: db}
+// NewProductRepository creates a new instance of ProductGormRepository.
+func NewProductRepository(db *gorm.DB) *ProductGormRepository {
+	return &ProductGormRepository{db: db}
 }
 
 // ListProducts retrieves products for a store filtered by status (defaulting to active) and optional search query.
-func (r *ProductPGRepository) ListProducts(ctx context.Context, storeID int64, search ProductSearchQuery) ([]domain.Product, error) {
+func (r *ProductGormRepository) ListProducts(ctx context.Context, storeID int64, search ProductSearchQuery) ([]domain.Product, error) {
 	statusFilter := strings.ToLower(strings.TrimSpace(search.Status))
 	q := r.db.WithContext(ctx).Preload("Variants").Where("store_id = ?", storeID)
 
@@ -57,7 +57,7 @@ func (r *ProductPGRepository) ListProducts(ctx context.Context, storeID int64, s
 }
 
 // SearchCatalogForAssistant queries active store products across product and variant attributes for conversational AI context.
-func (r *ProductPGRepository) SearchCatalogForAssistant(ctx context.Context, storeID int64, terms []string, limit int) ([]domain.Product, error) {
+func (r *ProductGormRepository) SearchCatalogForAssistant(ctx context.Context, storeID int64, terms []string, limit int) ([]domain.Product, error) {
 	if limit <= 0 {
 		limit = DefaultAssistantCatalogLimit
 	}
@@ -117,7 +117,7 @@ func (r *ProductPGRepository) SearchCatalogForAssistant(ctx context.Context, sto
 }
 
 // CreateProduct inserts a new product and any nested variants transactionally.
-func (r *ProductPGRepository) CreateProduct(ctx context.Context, product *domain.Product) error {
+func (r *ProductGormRepository) CreateProduct(ctx context.Context, product *domain.Product) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(product).Error; err != nil {
 			return err
@@ -127,7 +127,7 @@ func (r *ProductPGRepository) CreateProduct(ctx context.Context, product *domain
 }
 
 // GetProductByID retrieves a single product with its variants for a given store.
-func (r *ProductPGRepository) GetProductByID(ctx context.Context, storeID, productID int64) (*domain.Product, error) {
+func (r *ProductGormRepository) GetProductByID(ctx context.Context, storeID, productID int64) (*domain.Product, error) {
 	var product domain.Product
 	err := r.db.WithContext(ctx).Preload("Variants").Where("store_id = ? AND id = ?", storeID, productID).First(&product).Error
 	if err != nil {
@@ -140,7 +140,7 @@ func (r *ProductPGRepository) GetProductByID(ctx context.Context, storeID, produ
 }
 
 // GetVariantByID retrieves a specific product variant.
-func (r *ProductPGRepository) GetVariantByID(ctx context.Context, variantID int64) (*domain.ProductVariant, error) {
+func (r *ProductGormRepository) GetVariantByID(ctx context.Context, variantID int64) (*domain.ProductVariant, error) {
 	var variant domain.ProductVariant
 	err := r.db.WithContext(ctx).Preload("Product").First(&variant, variantID).Error
 	if err != nil {
@@ -153,7 +153,7 @@ func (r *ProductPGRepository) GetVariantByID(ctx context.Context, variantID int6
 }
 
 // GetVariantBySKU retrieves an active product variant by exact (case-insensitive) SKU scoped strictly to a store.
-func (r *ProductPGRepository) GetVariantBySKU(ctx context.Context, storeID int64, sku string) (*domain.ProductVariant, error) {
+func (r *ProductGormRepository) GetVariantBySKU(ctx context.Context, storeID int64, sku string) (*domain.ProductVariant, error) {
 	cleanSKU := strings.ToLower(strings.TrimSpace(sku))
 	if cleanSKU == "" {
 		return nil, nil
@@ -177,7 +177,7 @@ func (r *ProductPGRepository) GetVariantBySKU(ctx context.Context, storeID int64
 }
 
 // FindBestMatchVariant finds the best matching variant for a store given product name, color, and size attributes.
-func (r *ProductPGRepository) FindBestMatchVariant(ctx context.Context, storeID int64, params VariantMatchParams) (*domain.ProductVariant, error) {
+func (r *ProductGormRepository) FindBestMatchVariant(ctx context.Context, storeID int64, params VariantMatchParams) (*domain.ProductVariant, error) {
 	cleanName := FoldAccents(strings.ToLower(strings.TrimSpace(params.ProductName)))
 	if cleanName == "" {
 		return nil, nil
@@ -240,7 +240,7 @@ func (r *ProductPGRepository) FindBestMatchVariant(ctx context.Context, storeID 
 	return &bestCopy, nil
 }
 
-func (r *ProductPGRepository) findBestMatchingProduct(ctx context.Context, storeID int64, rawProductName, cleanName string) (*domain.Product, error) {
+func (r *ProductGormRepository) findBestMatchingProduct(ctx context.Context, storeID int64, rawProductName, cleanName string) (*domain.Product, error) {
 	nameExpr := normalizedSQLColumn("name")
 	descExpr := normalizedSQLColumn("COALESCE(description, '')")
 	likeName := "%" + cleanName + "%"
@@ -308,7 +308,7 @@ func (r *ProductPGRepository) findBestMatchingProduct(ctx context.Context, store
 }
 
 // UpdateStock changes the stock of a variant safely, returning an error if it goes negative.
-func (r *ProductPGRepository) UpdateStock(ctx context.Context, variantID int64, delta int) error {
+func (r *ProductGormRepository) UpdateStock(ctx context.Context, variantID int64, delta int) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var currentStock int
 
@@ -338,9 +338,11 @@ func (r *ProductPGRepository) UpdateStock(ctx context.Context, variantID int64, 
 		if res.RowsAffected == 0 {
 			// Check if the variant actually exists, if rows affected is 0 it could be a race condition.
 			var count int64
-			tx.Model(&domain.ProductVariant{}).Where("id = ?", variantID).Count(&count)
+			if countErr := tx.Model(&domain.ProductVariant{}).Where("id = ?", variantID).Count(&count).Error; countErr != nil {
+				return countErr
+			}
 			if count == 0 {
-				return fmt.Errorf("variant not found")
+				return ErrVariantNotFound
 			}
 			return ErrInsufficientStock
 		}
@@ -350,7 +352,7 @@ func (r *ProductPGRepository) UpdateStock(ctx context.Context, variantID int64, 
 }
 
 // SetStock sets the exact non-negative stock quantity of a product variant.
-func (r *ProductPGRepository) SetStock(ctx context.Context, variantID int64, stockQuantity int) error {
+func (r *ProductGormRepository) SetStock(ctx context.Context, variantID int64, stockQuantity int) error {
 	if stockQuantity < 0 {
 		return ErrInsufficientStock
 	}
@@ -367,21 +369,31 @@ func (r *ProductPGRepository) SetStock(ctx context.Context, variantID int64, sto
 	return nil
 }
 
-// LowStockQuery returns variants for a store that are at or below the given threshold.
-func (r *ProductPGRepository) LowStockQuery(ctx context.Context, storeID int64, threshold int) ([]domain.ProductVariant, error) {
+// LowStockQuery returns variants of active products for a store with stock strictly below the given threshold.
+func (r *ProductGormRepository) LowStockQuery(ctx context.Context, storeID int64, threshold int) ([]domain.ProductVariant, error) {
 	var variants []domain.ProductVariant
 	err := r.db.WithContext(ctx).
+		Preload("Product").
 		Joins("JOIN products ON products.id = product_variants.product_id").
-		Where("products.store_id = ? AND product_variants.stock_quantity <= ?", storeID, threshold).
+		Where(
+			"products.store_id = ? AND products.status = ? AND product_variants.stock_quantity < ?",
+			storeID,
+			ProductStatusActive,
+			threshold,
+		).
+		Order("product_variants.stock_quantity ASC, product_variants.id ASC").
 		Find(&variants).Error
 	return variants, err
 }
 
 // ToggleProductStatus flips a product's active status.
-func (r *ProductPGRepository) ToggleProductStatus(ctx context.Context, storeID, productID int64) error {
+func (r *ProductGormRepository) ToggleProductStatus(ctx context.Context, storeID, productID int64) error {
 	var product domain.Product
 	err := r.db.WithContext(ctx).Where("id = ? AND store_id = ?", productID, storeID).First(&product).Error
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrProductNotFound
+		}
 		return err
 	}
 

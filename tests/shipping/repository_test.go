@@ -68,8 +68,8 @@ func TestDeliveryZoneRepository_DeleteZone_NotFound(t *testing.T) {
 	)
 	repo := shipping.NewDeliveryZoneRepository(db)
 
-	// Try to delete non-existent zone - should return ErrRecordNotFound
+	// Try to delete non-existent zone - should return shipping.ErrZoneNotFound (domain.ErrNotFound)
 	err := repo.DeleteZone(context.Background(), 1, 9999)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "record not found")
+	assert.ErrorIs(t, err, shipping.ErrZoneNotFound)
+	assert.ErrorIs(t, err, domain.ErrNotFound)
 }

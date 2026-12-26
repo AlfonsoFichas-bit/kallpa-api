@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 
 	"kallpa-api/internal/chat"
 	"kallpa-api/internal/customers"
@@ -15,15 +16,19 @@ import (
 	"kallpa-api/internal/stores"
 )
 
-const qrPhotoCaption = "Escanea el QR para realizar tu pago"
+const (
+	qrPhotoCaption      = "Escanea el QR para realizar tu pago"
+	maxTrackedUpdateIDs = 4096
+)
 
 // Service defines operations for processing incoming Telegram webhooks.
 type Service interface {
 	ProcessWebhook(ctx context.Context, token string, update *Update) error
 }
 
-type telegramIdentitySyncer interface {
-	SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error
+type updateDedupKey struct {
+	botToken string
+	updateID int
 }
 
 type service struct {
@@ -31,17 +36,20 @@ type service struct {
 	storeSvc    stores.Service
 	chatSvc     chat.Service
 	salesSvc    sales.SalesService
-	chatRepo    chat.Repository
 	customerSvc customers.CustomerService
+
+	dedupMu     sync.Mutex
+	seenUpdates map[updateDedupKey]struct{}
+	seenRing    []updateDedupKey
+	ringHead    int
 }
 
-// NewService creates a new webhook service.
+// NewService creates a new webhook service decoupled from chat.Repository and dynamic type assertions.
 func NewService(
 	client Client,
 	storeSvc stores.Service,
 	chatSvc chat.Service,
 	salesSvc sales.SalesService,
-	chatRepo chat.Repository,
 	customerSvc customers.CustomerService,
 ) Service {
 	return &service{
@@ -49,15 +57,28 @@ func NewService(
 		storeSvc:    storeSvc,
 		chatSvc:     chatSvc,
 		salesSvc:    salesSvc,
-		chatRepo:    chatRepo,
 		customerSvc: customerSvc,
+		seenUpdates: make(map[updateDedupKey]struct{}),
+		seenRing:    make([]updateDedupKey, 0, 128),
 	}
 }
 
-// ProcessWebhook interprets the telegram update and executes appropriate logic.
-func (s *service) ProcessWebhook(ctx context.Context, botToken string, update *Update) error {
-	if update.Message == nil || update.Message.From == nil || update.Message.Chat == nil {
+// ProcessWebhook interprets the telegram update and executes appropriate logic idempotently per (botToken, UpdateID).
+func (s *service) ProcessWebhook(ctx context.Context, botToken string, update *Update) (retErr error) {
+	if update == nil || update.Message == nil || update.Message.From == nil || update.Message.Chat == nil {
 		return nil // Ignore non-message updates
+	}
+
+	if update.UpdateID > 0 {
+		if !s.tryClaimUpdate(botToken, update.UpdateID) {
+			slog.Info("Ignoring duplicate Telegram webhook update", "update_id", update.UpdateID)
+			return nil
+		}
+		defer func() {
+			if retErr != nil {
+				s.releaseUpdate(botToken, update.UpdateID)
+			}
+		}()
 	}
 
 	// 1. Identify Store by Bot Token
@@ -67,7 +88,7 @@ func (s *service) ProcessWebhook(ctx context.Context, botToken string, update *U
 		return err
 	}
 	if store == nil {
-		return fmt.Errorf("store not found for token")
+		return stores.ErrStoreNotFound
 	}
 
 	msg := update.Message
@@ -79,8 +100,8 @@ func (s *service) ProcessWebhook(ctx context.Context, botToken string, update *U
 		userName = "Usuario"
 	}
 
-	if syncer, ok := s.customerSvc.(telegramIdentitySyncer); ok {
-		if syncErr := syncer.SyncTelegramIdentity(ctx, telegramUserID, userName, msg.From.Username, msg.From.LanguageCode); syncErr != nil {
+	if s.customerSvc != nil {
+		if syncErr := s.customerSvc.SyncTelegramIdentity(ctx, telegramUserID, userName, msg.From.Username, msg.From.LanguageCode); syncErr != nil {
 			slog.Warn("Failed to sync Telegram identity metadata", "telegram_id", telegramUserID, "error", syncErr)
 		}
 	}
@@ -94,7 +115,7 @@ func (s *service) ProcessWebhook(ctx context.Context, botToken string, update *U
 	}
 
 	if cmdToken == "/reset" {
-		hadActive, resetErr := s.resetChatSession(ctx, store.ID, telegramUserID)
+		hadActive, resetErr := s.chatSvc.ResetSession(ctx, store.ID, telegramUserID)
 		var reply string
 		switch {
 		case resetErr != nil:
@@ -163,44 +184,16 @@ func extractBotCommand(text string) string {
 	return strings.ToLower(firstWord)
 }
 
-// getStoreByToken locates the active store matching bot_token.
+// getStoreByToken locates the active store matching bot_token via indexed lookup.
 func (s *service) getStoreByToken(ctx context.Context, token string) (*domain.Store, error) {
-	storesList, err := s.storeSvc.ListActiveStores(ctx)
+	store, err := s.storeSvc.GetActiveByBotToken(ctx, token)
 	if err != nil {
+		if errors.Is(err, stores.ErrStoreNotFound) {
+			return nil, nil
+		}
 		return nil, err
 	}
-	for i := range storesList {
-		if storesList[i].BotToken != nil && *storesList[i].BotToken == token {
-			return &storesList[i], nil
-		}
-	}
-	return nil, nil
-}
-
-// resetChatSession deactivates all active chat sessions for a Telegram customer in the store.
-// Returns (true, nil) if an active session existed and was deactivated, or (false, nil) if none existed.
-func (s *service) resetChatSession(ctx context.Context, storeID, customerTelegramID int64) (bool, error) {
-	customer, err := s.customerSvc.FindByTelegramID(ctx, storeID, customerTelegramID)
-	if err != nil {
-		return false, err
-	}
-	if customer == nil {
-		return false, nil
-	}
-
-	session, err := s.chatRepo.GetActiveSession(ctx, storeID, customer.ID)
-	if err != nil {
-		return false, err
-	}
-	if session == nil {
-		return false, nil
-	}
-
-	if err := s.chatRepo.DeactivateActiveSessions(ctx, storeID, customer.ID); err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return store, nil
 }
 
 func (s *service) handlePhoto(
@@ -256,4 +249,35 @@ func (s *service) handlePhoto(
 	)
 	_ = s.client.SendMessage(ctx, botToken, chatID, reply)
 	return nil
+}
+
+func (s *service) tryClaimUpdate(botToken string, updateID int) bool {
+	key := updateDedupKey{botToken: botToken, updateID: updateID}
+
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+
+	if _, exists := s.seenUpdates[key]; exists {
+		return false
+	}
+
+	if len(s.seenRing) < maxTrackedUpdateIDs {
+		s.seenRing = append(s.seenRing, key)
+	} else {
+		evicted := s.seenRing[s.ringHead]
+		delete(s.seenUpdates, evicted)
+		s.seenRing[s.ringHead] = key
+		s.ringHead = (s.ringHead + 1) % maxTrackedUpdateIDs
+	}
+
+	s.seenUpdates[key] = struct{}{}
+	return true
+}
+
+func (s *service) releaseUpdate(botToken string, updateID int) {
+	key := updateDedupKey{botToken: botToken, updateID: updateID}
+
+	s.dedupMu.Lock()
+	delete(s.seenUpdates, key)
+	s.dedupMu.Unlock()
 }

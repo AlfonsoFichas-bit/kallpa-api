@@ -18,12 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"kallpa-api/internal/ai"
+	"kallpa-api/internal/app"
 	"kallpa-api/internal/auth"
 	"kallpa-api/internal/config"
 	"kallpa-api/internal/customers"
 	"kallpa-api/internal/dashboard"
 	"kallpa-api/internal/domain"
-	kallpahttp "kallpa-api/internal/platform/http"
 	"kallpa-api/internal/telegram"
 	"kallpa-api/tests/repositories"
 )
@@ -288,7 +288,7 @@ func TestIntegration_EndToEndCustomerJourney(t *testing.T) {
 		AITimeout:         10 * time.Second,
 		TelegramBaseURL:   telegramServer.URL,
 	}
-	router := kallpahttp.NewRouter(journeyDB, journeyCfg)
+	router := app.NewRouter(journeyDB, journeyCfg)
 
 	postTelegramUpdate := func(upd telegram.Update) {
 		t.Helper()

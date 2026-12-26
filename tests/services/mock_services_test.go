@@ -26,6 +26,14 @@ func (m *MockStoreService) GetStoreInfo(ctx context.Context, storeID int64) (*do
 	return nil, args.Error(1)
 }
 
+func (m *MockStoreService) GetActiveByBotToken(ctx context.Context, botToken string) (*domain.Store, error) {
+	args := m.Called(ctx, botToken)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Store), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
 func (m *MockStoreService) ListActiveStores(ctx context.Context) ([]domain.Store, error) {
 	args := m.Called(ctx)
 	if args.Get(0) != nil {
@@ -87,6 +95,11 @@ func (m *MockCustomerService) UpdateProfile(ctx context.Context, storeID, custom
 	return nil, args.Error(1)
 }
 
+func (m *MockCustomerService) SyncTelegramIdentity(ctx context.Context, telegramID int64, firstName, username, languageCode string) error {
+	args := m.Called(ctx, telegramID, firstName, username, languageCode)
+	return args.Error(0)
+}
+
 // MockChatService implements chat.Service for testing
 type MockChatService struct {
 	mock.Mock
@@ -98,6 +111,11 @@ func (m *MockChatService) ProcessMessage(ctx context.Context, req *chat.MessageR
 		return args.Get(0).(*chat.MessageResponse), args.Error(1)
 	}
 	return nil, args.Error(1)
+}
+
+func (m *MockChatService) ResetSession(ctx context.Context, storeID, telegramUserID int64) (bool, error) {
+	args := m.Called(ctx, storeID, telegramUserID)
+	return args.Bool(0), args.Error(1)
 }
 
 // MockAIProvider implements ai.Provider for testing

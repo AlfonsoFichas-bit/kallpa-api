@@ -20,6 +20,7 @@ func TestCustomerRepository_FindByTelegramID(t *testing.T) {
 	repo := customers.NewCustomerRepository(db)
 
 	tgID := int64(12345)
+	assert.NoError(t, db.Create(&domain.TelegramIdentity{TelegramID: tgID, FirstName: strPtr("John")}).Error)
 	cust := &domain.Customer{StoreID: 1, TelegramID: &tgID, FullName: strPtr("John")}
 	err := db.Create(cust).Error
 	assert.NoError(t, err)

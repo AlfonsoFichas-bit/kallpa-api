@@ -1,8 +1,11 @@
 package http
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +20,10 @@ type RateLimiterConfig struct {
 	// Window is the time window for the rate limit.
 	// Default: 1 minute
 	Window time.Duration
+	// TrustedProxies lists proxy IPs or CIDR blocks allowed to supply X-Forwarded-For / X-Real-IP headers.
+	TrustedProxies []string
+	// EnforceTrustedProxies instructs the rate limiter to ignore proxy headers unless RemoteAddr matches TrustedProxies.
+	EnforceTrustedProxies bool
 }
 
 // DefaultRateLimiterConfig returns the default rate limiter configuration.
@@ -32,6 +39,18 @@ type clientState struct {
 	requests []time.Time
 }
 
+// RateLimiter manages per-IP sliding-window request quotas with deterministic lifecycle cleanup.
+type RateLimiter struct {
+	config      RateLimiterConfig
+	trustedNets []*net.IPNet
+	mu          sync.Mutex
+	clients     map[string]*clientState
+	lastSweep   time.Time
+	stopCh      chan struct{}
+	doneCh      chan struct{}
+	closeOnce   sync.Once
+}
+
 // normalizeConfig applies defaults for zero values.
 func normalizeConfig(config RateLimiterConfig) RateLimiterConfig {
 	if config.Requests <= 0 {
@@ -43,64 +62,107 @@ func normalizeConfig(config RateLimiterConfig) RateLimiterConfig {
 	return config
 }
 
-// RateLimiterMiddleware creates a rate limiting middleware using sliding window algorithm.
-// It limits requests per client IP within the configured time window.
-// When limit is exceeded, returns 429 with rate limit headers.
-func RateLimiterMiddleware(config RateLimiterConfig) echo.MiddlewareFunc {
-	// Apply defaults for zero values
-	config = normalizeConfig(config)
+// NewRateLimiter creates a RateLimiter with a background cleanup goroutine that stops when Close is called.
+func NewRateLimiter(config RateLimiterConfig) *RateLimiter {
+	return newRateLimiter(config, true)
+}
 
-	// Use a map to store client states (in-memory, per IP)
-	clients := make(map[string]*clientState)
-	var clientsMu sync.RWMutex
-
-	// Cleanup old entries periodically
+// NewRateLimiterWithContext creates a RateLimiter whose background cleanup goroutine stops when ctx is cancelled or Close is called.
+func NewRateLimiterWithContext(ctx context.Context, config RateLimiterConfig) *RateLimiter {
+	rl := NewRateLimiter(config)
 	go func() {
-		ticker := time.NewTicker(config.Window)
-		defer ticker.Stop()
-		for range ticker.C {
-			now := time.Now()
-			cutoff := now.Add(-config.Window)
+		select {
+		case <-ctx.Done():
+			rl.Close()
+		case <-rl.doneCh:
+		}
+	}()
+	return rl
+}
 
-			clientsMu.Lock()
-			for ip, state := range clients {
-				// Remove old timestamps
-				valid := state.requests[:0]
-				for _, t := range state.requests {
-					if t.After(cutoff) {
-						valid = append(valid, t)
-					}
-				}
-				state.requests = valid
-				// Remove client if no recent requests
-				if len(state.requests) == 0 {
-					delete(clients, ip)
-				}
+func newRateLimiter(config RateLimiterConfig, startJanitor bool) *RateLimiter {
+	cfg := normalizeConfig(config)
+	rl := &RateLimiter{
+		config:      cfg,
+		trustedNets: parseTrustedProxies(cfg.TrustedProxies),
+		clients:     make(map[string]*clientState),
+		lastSweep:   time.Now(),
+		stopCh:      make(chan struct{}),
+		doneCh:      make(chan struct{}),
+	}
+
+	if !startJanitor {
+		close(rl.doneCh)
+		return rl
+	}
+
+	go func() {
+		defer close(rl.doneCh)
+		ticker := time.NewTicker(cfg.Window)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-rl.stopCh:
+				return
+			case now := <-ticker.C:
+				rl.mu.Lock()
+				rl.sweepExpiredLocked(now)
+				rl.mu.Unlock()
 			}
-			clientsMu.Unlock()
 		}
 	}()
 
+	return rl
+}
+
+// Close stops the background cleanup goroutine idempotently and waits for it to exit.
+func (rl *RateLimiter) Close() {
+	rl.closeOnce.Do(func() {
+		close(rl.stopCh)
+	})
+	<-rl.doneCh
+}
+
+func (rl *RateLimiter) sweepExpiredLocked(now time.Time) {
+	cutoff := now.Add(-rl.config.Window)
+	for ip, state := range rl.clients {
+		valid := state.requests[:0]
+		for _, t := range state.requests {
+			if t.After(cutoff) {
+				valid = append(valid, t)
+			}
+		}
+		state.requests = valid
+		if len(state.requests) == 0 {
+			delete(rl.clients, ip)
+		}
+	}
+	rl.lastSweep = now
+}
+
+// Middleware returns an Echo middleware enforcing the configured sliding-window quota.
+func (rl *RateLimiter) Middleware() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			req := c.Request()
 			res := c.Response()
 
-			// Get client IP
-			ip := getClientIP(req)
-
+			ip := extractClientIP(req, rl.trustedNets, rl.config.EnforceTrustedProxies)
 			now := time.Now()
-			cutoff := now.Add(-config.Window)
+			cutoff := now.Add(-rl.config.Window)
 
-			// Get or create client state and process under a single lock
-			clientsMu.Lock()
-			state, exists := clients[ip]
-			if !exists {
-				state = &clientState{requests: make([]time.Time, 0, config.Requests)}
-				clients[ip] = state
+			rl.mu.Lock()
+			if now.Sub(rl.lastSweep) >= rl.config.Window {
+				rl.sweepExpiredLocked(now)
 			}
 
-			// Filter out old requests outside the window
+			state, exists := rl.clients[ip]
+			if !exists {
+				state = &clientState{requests: make([]time.Time, 0, rl.config.Requests)}
+				rl.clients[ip] = state
+			}
+
 			valid := state.requests[:0]
 			for _, t := range state.requests {
 				if t.After(cutoff) {
@@ -110,77 +172,156 @@ func RateLimiterMiddleware(config RateLimiterConfig) echo.MiddlewareFunc {
 			state.requests = valid
 
 			currentCount := len(state.requests)
-			remaining := config.Requests - currentCount - 1 // -1 for current request
+			remaining := rl.config.Requests - currentCount - 1
+			resetTime := now.Add(rl.config.Window).Unix()
 
-			// Calculate reset time (end of current window)
-			resetTime := now.Add(config.Window).Unix()
-
-			// Set rate limit headers
-			res.Header().Set("X-RateLimit-Limit", strconv.Itoa(config.Requests))
+			res.Header().Set("X-RateLimit-Limit", strconv.Itoa(rl.config.Requests))
 			res.Header().Set("X-RateLimit-Remaining", strconv.Itoa(maxInt(0, remaining)))
 			res.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetTime, 10))
 
-			// Check if limit exceeded
-			if currentCount >= config.Requests {
-				// Limit exceeded - return 429
-				res.Header().Set("Retry-After", strconv.Itoa(int(config.Window.Seconds())))
-				clientsMu.Unlock()
-				_ = c.JSON(http.StatusTooManyRequests, map[string]string{"message": "rate limit exceeded"})
-				return echo.NewHTTPError(http.StatusTooManyRequests, "rate limit exceeded")
+			if currentCount >= rl.config.Requests {
+				retryAfter := maxInt(1, int(rl.config.Window.Seconds()))
+				res.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+				rl.mu.Unlock()
+				return c.JSON(http.StatusTooManyRequests, map[string]string{"message": "rate limit exceeded"})
 			}
 
-			// Add current request timestamp
 			state.requests = append(state.requests, now)
-			clientsMu.Unlock()
+			rl.mu.Unlock()
 
 			return next(c)
 		}
 	}
 }
 
-// getClientIP extracts the client IP from the request.
-// It checks X-Forwarded-For header first (for reverse proxy setups), then RemoteAddr.
-func getClientIP(r *http.Request) string {
-	// Check X-Forwarded-For header
-	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		// X-Forwarded-For can contain multiple IPs, take the first one
-		if idx := findComma(forwarded); idx >= 0 {
-			return forwarded[:idx]
-		}
-		return forwarded
-	}
-
-	// Check X-Real-IP header
-	if realIP := r.Header.Get("X-Real-IP"); realIP != "" {
-		return realIP
-	}
-
-	// Fall back to RemoteAddr
-	ip := r.RemoteAddr
-	if idx := findColon(ip); idx >= 0 {
-		ip = ip[:idx]
-	}
-	return ip
+// RateLimiterMiddleware creates a rate limiting middleware using sliding window algorithm.
+// Callers that manage server lifecycle should prefer NewRateLimiter(config) and defer Close().
+// To prevent goroutine leaks when used standalone without a Close handle, stale entries are swept opportunistically.
+func RateLimiterMiddleware(config RateLimiterConfig) echo.MiddlewareFunc {
+	return newRateLimiter(config, false).Middleware()
 }
 
-// findComma returns the index of the first comma in the string, or -1 if not found.
-func findComma(s string) int {
-	for i := 0; i < len(s); i++ {
-		if s[i] == ',' {
-			return i
+func parseTrustedProxies(entries []string) []*net.IPNet {
+	if len(entries) == 0 {
+		return nil
+	}
+	nets := make([]*net.IPNet, 0, len(entries))
+	for _, raw := range entries {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, "/") {
+			if _, ipNet, err := net.ParseCIDR(trimmed); err == nil && ipNet != nil {
+				nets = append(nets, ipNet)
+			}
+			continue
+		}
+		ip := net.ParseIP(trimmed)
+		if ip == nil {
+			continue
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			nets = append(nets, &net.IPNet{IP: ip4, Mask: net.CIDRMask(32, 32)})
+		} else {
+			nets = append(nets, &net.IPNet{IP: ip.To16(), Mask: net.CIDRMask(128, 128)})
 		}
 	}
-	return -1
+	return nets
 }
 
-// findColon returns the index of the last colon in the string (for IPv6), or -1 if not found.
-func findColon(s string) int {
-	for i := len(s) - 1; i >= 0; i-- {
-		if s[i] == ':' {
-			return i
+func isTrustedProxyIP(host string, trustedNets []*net.IPNet) bool {
+	if host == "" || len(trustedNets) == 0 {
+		return false
+	}
+	parsed := net.ParseIP(host)
+	if parsed == nil {
+		return false
+	}
+	for _, ipNet := range trustedNets {
+		if ipNet.Contains(parsed) {
+			return true
 		}
 	}
-	return -1
+	return false
+}
+
+// extractClientIP resolves the normalized client IP (IPv4 or IPv6) while guarding against X-Forwarded-For spoofing.
+func extractClientIP(r *http.Request, trustedNets []*net.IPNet, enforceTrusted bool) string {
+	remoteIP := normalizeHostIP(r.RemoteAddr)
+
+	if enforceTrusted || len(trustedNets) > 0 {
+		if !isTrustedProxyIP(remoteIP, trustedNets) {
+			return remoteIP
+		}
+
+		if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+			parts := strings.Split(forwarded, ",")
+			var fallbackHop string
+			for i := len(parts) - 1; i >= 0; i-- {
+				hopIP := normalizeHostIP(parts[i])
+				if hopIP == "" {
+					continue
+				}
+				fallbackHop = hopIP
+				if !isTrustedProxyIP(hopIP, trustedNets) {
+					return hopIP
+				}
+			}
+			if fallbackHop != "" {
+				return fallbackHop
+			}
+		}
+
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if ip := normalizeHostIP(realIP); ip != "" {
+				return ip
+			}
+		}
+
+		return remoteIP
+	}
+
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+		first := forwarded
+		if idx := strings.IndexByte(forwarded, ','); idx >= 0 {
+			first = forwarded[:idx]
+		}
+		if ip := normalizeHostIP(first); ip != "" {
+			return ip
+		}
+	}
+
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		if ip := normalizeHostIP(realIP); ip != "" {
+			return ip
+		}
+	}
+
+	return remoteIP
+}
+
+func normalizeHostIP(raw string) string {
+	candidate := strings.TrimSpace(raw)
+	if candidate == "" {
+		return ""
+	}
+
+	if host, _, err := net.SplitHostPort(candidate); err == nil {
+		unbracketed := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
+		if parsed := net.ParseIP(unbracketed); parsed != nil {
+			return parsed.String()
+		}
+		return unbracketed
+	}
+
+	// Handle bracketed IPv6 without port (e.g., "[::1]")
+	unbracketed := strings.TrimSuffix(strings.TrimPrefix(candidate, "["), "]")
+	if parsed := net.ParseIP(unbracketed); parsed != nil {
+		return parsed.String()
+	}
+
+	return unbracketed
 }
 
 func maxInt(a, b int) int {

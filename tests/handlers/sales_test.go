@@ -179,11 +179,10 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("validation failed"))
-
 		err := handler.CreateOrder(c)
 		assert.NoError(t, err)
-		assert.NotEqual(t, http.StatusCreated, rec.Code)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		mockService.AssertNotCalled(t, "CreateOrder", mock.Anything, mock.Anything, mock.Anything)
 	})
 
 	t.Run("unauthorized_no_store_context", func(t *testing.T) {
@@ -229,16 +228,17 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("customer 999 not found for this store"))
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).
+			Return(nil, domain.Wrap(sales.ErrCustomerNotFound, "customer 999 not found for this store"))
 
 		err := handler.CreateOrder(c)
 		assert.NoError(t, err)
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
 
 		var res map[string]string
 		err = json.Unmarshal(rec.Body.Bytes(), &res)
 		assert.NoError(t, err)
-		assert.Equal(t, "error creating order", res["message"])
+		assert.Equal(t, "customer 999 not found for this store", res["message"])
 	})
 
 	t.Run("variant_not_found", func(t *testing.T) {
@@ -261,16 +261,17 @@ func TestSalesHandler_CreateOrder(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).Return(nil, errors.New("variant 999 not found"))
+		mockService.On("CreateOrder", mock.Anything, storeID, mock.Anything).
+			Return(nil, domain.Wrap(sales.ErrVariantNotFound, "variant 999 not found"))
 
 		err := handler.CreateOrder(c)
 		assert.NoError(t, err)
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
 
 		var res map[string]string
 		err = json.Unmarshal(rec.Body.Bytes(), &res)
 		assert.NoError(t, err)
-		assert.Equal(t, "error creating order", res["message"])
+		assert.Equal(t, "variant 999 not found", res["message"])
 	})
 
 	t.Run("internal_server_error", func(t *testing.T) {
@@ -562,16 +563,16 @@ func TestSalesHandler_UpdateOrderStatus(t *testing.T) {
 		storeID := int64(1)
 		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
 
-		mockService.On("UpdateOrderStatus", mock.Anything, storeID, int64(999), domain.OrderStatusDelivered).Return(errors.New("order not found"))
+		mockService.On("UpdateOrderStatus", mock.Anything, storeID, int64(999), domain.OrderStatusDelivered).Return(sales.ErrOrderNotFound)
 
 		err := handler.UpdateOrderStatus(c)
 		assert.NoError(t, err)
-		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
 
 		var res map[string]string
 		err = json.Unmarshal(rec.Body.Bytes(), &res)
 		assert.NoError(t, err)
-		assert.Equal(t, "error updating status", res["message"])
+		assert.Equal(t, "order not found", res["message"])
 	})
 
 	t.Run("internal_server_error", func(t *testing.T) {

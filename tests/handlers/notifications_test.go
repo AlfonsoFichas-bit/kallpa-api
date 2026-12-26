@@ -176,7 +176,7 @@ func TestMarkAsRead(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("MarkNotificationAsRead", mock.Anything, storeID, int64(999)).Return(errors.New("notification not found"))
+		mockSvc.On("MarkNotificationAsRead", mock.Anything, storeID, int64(999)).Return(notifications.ErrNotificationNotFound)
 
 		err := h.MarkAsRead(c)
 		assert.NoError(t, err)

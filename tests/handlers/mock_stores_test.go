@@ -21,6 +21,14 @@ func (m *MockStoresService) GetStoreInfo(ctx context.Context, storeID int64) (*d
 	return nil, args.Error(1)
 }
 
+func (m *MockStoresService) GetActiveByBotToken(ctx context.Context, botToken string) (*domain.Store, error) {
+	args := m.Called(ctx, botToken)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Store), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
 func (m *MockStoresService) ListActiveStores(ctx context.Context) ([]domain.Store, error) {
 	args := m.Called(ctx)
 	if args.Get(0) != nil {

@@ -2,7 +2,7 @@ package auth
 
 import (
 	"context"
-	"errors"
+	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -13,11 +13,11 @@ import (
 
 var (
 	// ErrInvalidCredentials indicates that login email or password are incorrect.
-	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrInvalidCredentials = domain.NewUnauthorized("invalid credentials")
 	// ErrUserNotFound indicates that the specified user could not be found.
-	ErrUserNotFound = errors.New("user not found")
+	ErrUserNotFound = domain.NewNotFound("user not found")
 	// ErrInvalidToken indicates that a provided token is missing, malformed or expired.
-	ErrInvalidToken = errors.New("invalid token")
+	ErrInvalidToken = domain.NewUnauthorized("invalid token")
 )
 
 // TokenResponse contains both access and refresh JWT tokens.
@@ -90,15 +90,19 @@ func (s *service) Refresh(ctx context.Context, refreshToken string) (*TokenRespo
 		return nil, ErrUserNotFound
 	}
 
-	// We can choose to rotate refresh token or just issue new access token.
-	// We'll rotate both for better security.
+	// Rotate both access and refresh tokens.
 	return s.generateTokens(user)
 }
 
 func (s *service) ValidateToken(tokenStr string) (*CustomClaims, error) {
-	token, err := jwt.ParseWithClaims(tokenStr, &CustomClaims{}, func(token *jwt.Token) (interface{}, error) {
-		return []byte(s.jwtSecret), nil
-	})
+	token, err := jwt.ParseWithClaims(
+		tokenStr,
+		&CustomClaims{},
+		func(token *jwt.Token) (interface{}, error) {
+			return []byte(s.jwtSecret), nil
+		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+	)
 
 	if err != nil {
 		return nil, err
@@ -120,15 +124,20 @@ func (s *service) HashPassword(password string) (string, error) {
 }
 
 func (s *service) generateTokens(user *domain.User) (*TokenResponse, error) {
-	// Access Token (e.g. 15 minutes)
+	now := time.Now()
+	subject := strconv.FormatInt(user.ID, 10)
+
+	// Access Token (15 minutes)
 	accessClaims := CustomClaims{
 		UserID:  user.ID,
 		StoreID: user.StoreID,
 		Role:    user.Role,
 		Type:    "access",
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(15 * time.Minute)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Subject:   subject,
+			ExpiresAt: jwt.NewNumericDate(now.Add(15 * time.Minute)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
 	accessToken := jwt.NewWithClaims(jwt.SigningMethodHS256, accessClaims)
@@ -137,15 +146,17 @@ func (s *service) generateTokens(user *domain.User) (*TokenResponse, error) {
 		return nil, err
 	}
 
-	// Refresh Token (e.g. 7 days)
+	// Refresh Token (7 days)
 	refreshClaims := CustomClaims{
 		UserID:  user.ID,
 		StoreID: user.StoreID,
 		Role:    user.Role,
 		Type:    "refresh",
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(7 * 24 * time.Hour)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Subject:   subject,
+			ExpiresAt: jwt.NewNumericDate(now.Add(7 * 24 * time.Hour)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
 	refreshToken := jwt.NewWithClaims(jwt.SigningMethodHS256, refreshClaims)

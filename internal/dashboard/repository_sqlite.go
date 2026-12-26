@@ -4,38 +4,25 @@ import (
 	"context"
 	"time"
 
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
 	"kallpa-api/internal/domain"
+	"kallpa-api/internal/inventory"
 )
 
-const defaultLowStockThreshold = 5
-
-// Repository defines data operations for the dashboard.
-type Repository interface {
-	GetMetrics(ctx context.Context, storeID int64) (*MetricsResult, error)
-}
-
-// MetricsResult defines the raw database metrics result.
-type MetricsResult struct {
-	TotalIncome   float64
-	SalesToday    float64
-	PendingOrders int64
-	LowStockCount int64
-}
-
-// PGRepository implements Repository via Gorm.
-type PGRepository struct {
+// GormRepository implements Repository via GORM.
+type GormRepository struct {
 	db *gorm.DB
 }
 
-// NewRepository creates a new instance.
-func NewRepository(db *gorm.DB) *PGRepository {
-	return &PGRepository{db: db}
+// NewRepository creates a new instance of GormRepository.
+func NewRepository(db *gorm.DB) *GormRepository {
+	return &GormRepository{db: db}
 }
 
 // GetMetrics calculates the core dashboard KPIs.
-func (r *PGRepository) GetMetrics(ctx context.Context, storeID int64) (*MetricsResult, error) {
+func (r *GormRepository) GetMetrics(ctx context.Context, storeID int64) (*MetricsResult, error) {
 	var metrics MetricsResult
 
 	paidStatuses := []domain.OrderStatus{
@@ -45,26 +32,28 @@ func (r *PGRepository) GetMetrics(ctx context.Context, storeID int64) (*MetricsR
 		domain.OrderStatusDelivered,
 	}
 
-	// Get total income (sum of all paid/processing/shipped/delivered orders)
-	err := r.db.WithContext(ctx).Model(&domain.Order{}).
-		Where("store_id = ? AND status IN ?", storeID, paidStatuses).
-		Select("COALESCE(SUM(total), 0) as total_income").
-		Scan(&metrics.TotalIncome).Error
+	// Get total income (exact decimal sum of all paid/processing/shipped/delivered orders)
+	totalIncome, err := sumOrderTotals(
+		r.db.WithContext(ctx).Model(&domain.Order{}).
+			Where("store_id = ? AND status IN ?", storeID, paidStatuses),
+	)
 	if err != nil {
 		return nil, err
 	}
+	metrics.TotalIncome = totalIncome
 
 	// Get today's confirmed sales (created_at >= start of current UTC day)
 	nowUTC := time.Now().UTC()
 	startOfTodayUTC := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
 
-	err = r.db.WithContext(ctx).Model(&domain.Order{}).
-		Where("store_id = ? AND status IN ? AND julianday(created_at) >= julianday(?)", storeID, paidStatuses, startOfTodayUTC).
-		Select("COALESCE(SUM(total), 0) as sales_today").
-		Scan(&metrics.SalesToday).Error
+	salesToday, err := sumOrderTotals(
+		r.db.WithContext(ctx).Model(&domain.Order{}).
+			Where("store_id = ? AND status IN ? AND created_at >= ?", storeID, paidStatuses, startOfTodayUTC),
+	)
 	if err != nil {
 		return nil, err
 	}
+	metrics.SalesToday = salesToday
 
 	// Get pending orders count (paid or processing awaiting shipment)
 	err = r.db.WithContext(ctx).Model(&domain.Order{}).
@@ -80,8 +69,8 @@ func (r *PGRepository) GetMetrics(ctx context.Context, storeID int64) (*MetricsR
 		Where(
 			"products.store_id = ? AND products.status = ? AND product_variants.stock_quantity < ?",
 			storeID,
-			"active",
-			defaultLowStockThreshold,
+			inventory.ProductStatusActive,
+			inventory.DefaultLowStockThreshold,
 		).
 		Count(&metrics.LowStockCount).Error
 	if err != nil {
@@ -89,4 +78,16 @@ func (r *PGRepository) GetMetrics(ctx context.Context, storeID int64) (*MetricsR
 	}
 
 	return &metrics, nil
+}
+
+func sumOrderTotals(query *gorm.DB) (decimal.Decimal, error) {
+	var totals []decimal.Decimal
+	if err := query.Pluck("total", &totals).Error; err != nil {
+		return decimal.Zero, err
+	}
+	sum := decimal.Zero
+	for _, total := range totals {
+		sum = sum.Add(total)
+	}
+	return sum, nil
 }

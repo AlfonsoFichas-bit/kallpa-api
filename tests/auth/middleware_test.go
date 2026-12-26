@@ -214,3 +214,99 @@ func TestRequireRole_NoClaims(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
+
+func TestAuthMiddleware_ServiceTokenMultiStoreAndValidation(t *testing.T) {
+	svc := newAuthService(t, "secret")
+	const serviceToken = "internal-service-token"
+	mw := auth.AuthMiddleware(svc, serviceToken)
+
+	t.Run("explicit X-Store-ID selects target store", func(t *testing.T) {
+		e := echo.New()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+serviceToken)
+		req.Header.Set(auth.HeaderStoreID, "42")
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		var resolvedStoreID int64
+		err := (mw(func(c *echo.Context) error {
+			claims := auth.GetUserClaims(c)
+			if assert.NotNil(t, claims) && assert.NotNil(t, claims.StoreID) {
+				resolvedStoreID = *claims.StoreID
+			}
+			return c.NoContent(http.StatusOK)
+		}))(c)
+
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, int64(42), resolvedStoreID)
+	})
+
+	t.Run("invalid X-Store-ID rejected with 400", func(t *testing.T) {
+		e := echo.New()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+serviceToken)
+		req.Header.Set(auth.HeaderStoreID, "0")
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		called := false
+		err := (mw(func(c *echo.Context) error {
+			called = true
+			return c.NoContent(http.StatusOK)
+		}))(c)
+
+		assert.NoError(t, err)
+		assert.False(t, called)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+}
+
+func TestResolveStoreID(t *testing.T) {
+	e := echo.New()
+
+	t.Run("superadmin without StoreID resolves X-Store-ID header", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/products", nil)
+		req.Header.Set(auth.HeaderStoreID, "7")
+		c := e.NewContext(req, httptest.NewRecorder())
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{Role: domain.RoleSuperadmin, StoreID: nil})
+
+		storeID, err := auth.ResolveStoreID(c)
+		assert.NoError(t, err)
+		assert.Equal(t, int64(7), storeID)
+	})
+
+	t.Run("superadmin without StoreID resolves store_id query param", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/products?store_id=9", nil)
+		c := e.NewContext(req, httptest.NewRecorder())
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{Role: domain.RoleSuperadmin, StoreID: nil})
+
+		storeID, err := auth.ResolveStoreID(c)
+		assert.NoError(t, err)
+		assert.Equal(t, int64(9), storeID)
+	})
+
+	t.Run("superadmin without StoreID or selector returns 400", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/products", nil)
+		c := e.NewContext(req, httptest.NewRecorder())
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{Role: domain.RoleSuperadmin, StoreID: nil})
+
+		_, err := auth.ResolveStoreID(c)
+		assert.ErrorIs(t, err, auth.ErrSuperadminStoreRequired)
+		status, _ := auth.StoreContextHTTPError(err)
+		assert.Equal(t, http.StatusBadRequest, status)
+	})
+
+	t.Run("tenant user attempting cross-store X-Store-ID gets 403", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/v1/products", nil)
+		req.Header.Set(auth.HeaderStoreID, "2")
+		c := e.NewContext(req, httptest.NewRecorder())
+		ownStore := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{Role: domain.RoleStoreOwner, StoreID: &ownStore})
+
+		_, err := auth.ResolveStoreID(c)
+		assert.ErrorIs(t, err, auth.ErrCrossStoreForbidden)
+		status, _ := auth.StoreContextHTTPError(err)
+		assert.Equal(t, http.StatusForbidden, status)
+	})
+}

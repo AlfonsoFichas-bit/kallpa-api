@@ -2,7 +2,6 @@ package inventory
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"kallpa-api/internal/domain"
@@ -126,7 +125,7 @@ func variantMatchesRequestedAttrs(v *domain.ProductVariant, params VariantMatchP
 // CreateProduct validates and persists a new product (along with any initial variants) scoped to the store.
 func (s *service) CreateProduct(ctx context.Context, storeID int64, product *domain.Product) (*domain.Product, error) {
 	if product == nil {
-		return nil, fmt.Errorf("product is required")
+		return nil, domain.NewValidation("product is required")
 	}
 	product.StoreID = storeID
 	product.Name = strings.TrimSpace(product.Name)
@@ -164,7 +163,7 @@ func (s *service) AdjustStock(ctx context.Context, storeID, variantID int64, del
 		return err
 	}
 	if variant == nil {
-		return fmt.Errorf("variant not found")
+		return ErrVariantNotFound
 	}
 
 	// We need to fetch product to verify store ID
@@ -173,7 +172,7 @@ func (s *service) AdjustStock(ctx context.Context, storeID, variantID int64, del
 		return err
 	}
 	if product == nil || product.StoreID != storeID {
-		return fmt.Errorf("variant does not belong to this store")
+		return domain.Wrap(ErrVariantNotFound, "variant does not belong to this store")
 	}
 
 	return s.repo.UpdateStock(ctx, variantID, delta)

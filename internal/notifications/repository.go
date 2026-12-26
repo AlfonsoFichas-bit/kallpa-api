@@ -6,6 +6,9 @@ import (
 	"kallpa-api/internal/domain"
 )
 
+// ErrNotificationNotFound indicates the requested notification does not exist for the store.
+var ErrNotificationNotFound = domain.NewNotFound("notification not found")
+
 // Repository defines data operations for notifications.
 type Repository interface {
 	ListNotifications(ctx context.Context, storeID int64, unreadOnly bool) ([]domain.Notification, error)

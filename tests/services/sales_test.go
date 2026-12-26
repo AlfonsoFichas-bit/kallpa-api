@@ -675,3 +675,46 @@ func TestSalesService_ApplyOrderShipping(t *testing.T) {
 		assert.ErrorContains(t, err, "order not found")
 	})
 }
+
+func TestSalesService_CreateOrder_IdempotencyRaceFallback(t *testing.T) {
+	mockRepo := new(MockOrderRepository)
+	mockInvRepo := new(MockProductRepository)
+	mockCustRepo := new(MockCustomerRepository)
+	svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+	rawKey := "  idem-race-123  "
+	cleanKey := "idem-race-123"
+	vid := int64(10)
+
+	order := &domain.Order{
+		CustomerID:     5,
+		IdempotencyKey: &rawKey,
+		Items:          []domain.OrderItem{{ProductVariantID: &vid, Quantity: 1}},
+	}
+	winnerOrder := &domain.Order{
+		ID:             88,
+		StoreID:        1,
+		CustomerID:     5,
+		IdempotencyKey: &cleanKey,
+		Total:          decimal.NewFromInt(50),
+	}
+
+	mockCustRepo.On("GetByID", mock.Anything, int64(1), int64(5)).Return(&domain.Customer{ID: 5, StoreID: 1}, nil).Once()
+	// First pre-check misses due to concurrent in-flight transaction
+	mockRepo.On("FindByIdempotencyKey", mock.Anything, int64(1), cleanKey).Return(nil, nil).Once()
+	mockInvRepo.On("GetVariantByID", mock.Anything, vid).Return(&domain.ProductVariant{
+		ID:      vid,
+		Product: &domain.Product{ID: 1, StoreID: 1, Name: "Quinoa", BasePrice: decimal.NewFromInt(50)},
+	}, nil).Once()
+	// CreateOrder hits unique constraint error because the concurrent winner just committed
+	mockRepo.On("CreateOrder", mock.Anything, mock.AnythingOfType("*domain.Order")).Return(errors.New("UNIQUE constraint failed: orders.store_id, orders.idempotency_key")).Once()
+	// Fallback lookup returns the winning order instead of propagating 500
+	mockRepo.On("FindByIdempotencyKey", mock.Anything, int64(1), cleanKey).Return(winnerOrder, nil).Once()
+
+	got, err := svc.CreateOrder(context.Background(), 1, order)
+	assert.NoError(t, err)
+	if assert.NotNil(t, got) {
+		assert.Equal(t, int64(88), got.ID)
+	}
+	mockRepo.AssertExpectations(t)
+}

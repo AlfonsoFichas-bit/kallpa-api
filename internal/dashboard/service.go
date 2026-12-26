@@ -36,8 +36,8 @@ func (s *service) GetDashboardMetrics(ctx context.Context, storeID int64) (*Metr
 	}
 
 	return &MetricsResponse{
-		TotalIncome:   decimal.NewFromFloat(result.TotalIncome),
-		SalesToday:    decimal.NewFromFloat(result.SalesToday),
+		TotalIncome:   result.TotalIncome,
+		SalesToday:    result.SalesToday,
 		PendingOrders: result.PendingOrders,
 		LowStockCount: result.LowStockCount,
 	}, nil

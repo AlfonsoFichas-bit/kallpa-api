@@ -3,12 +3,13 @@ package shipping
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/labstack/echo/v5"
 	"github.com/shopspring/decimal"
 
 	"kallpa-api/internal/auth"
+	"kallpa-api/internal/domain"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // AssignZoneRequest is the payload to assign shipping to an order.
@@ -19,9 +20,9 @@ type AssignZoneRequest struct {
 
 // CreateZoneRequest is the payload for a new zone.
 type CreateZoneRequest struct {
-	Name          string  `json:"name" validate:"required"`
-	Price         float64 `json:"price" validate:"min=0"`
-	EstimatedTime *string `json:"estimated_time,omitempty"`
+	Name          string          `json:"name" validate:"required"`
+	Price         decimal.Decimal `json:"price"`
+	EstimatedTime *string         `json:"estimated_time,omitempty"`
 }
 
 // ShippingHandler groups HTTP endpoints for shipping.
@@ -36,14 +37,14 @@ func NewShippingHandler(service ShippingService) *ShippingHandler {
 
 // ListZones handles GET /v1/delivery-zones
 func (h *ShippingHandler) ListZones(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	zones, err := h.service.ListStoreZones(c.Request().Context(), *claims.StoreID)
+	zones, err := h.service.ListStoreZones(c.Request().Context(), storeID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching zones"})
+		return httputil.WriteError(c, err, "error fetching zones")
 	}
 
 	return c.JSON(http.StatusOK, zones)
@@ -51,30 +52,26 @@ func (h *ShippingHandler) ListZones(c *echo.Context) error {
 
 // AssignZone handles POST /v1/orders/:id/shipping
 func (h *ShippingHandler) AssignZone(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	orderID, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid order id"})
+	orderID, ok, err := httputil.ParseIDParam(c, "id", "invalid order id")
+	if !ok {
+		return err
 	}
 
 	var req AssignZoneRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
-	}
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request"); !ok {
+		return err
 	}
 
-	err = h.service.AssignZoneToOrderWithAddress(c.Request().Context(), *claims.StoreID, orderID, req.ZoneID, req.ShippingAddress)
-	if err != nil {
+	if err := h.service.AssignZoneToOrderWithAddress(c.Request().Context(), storeID, orderID, req.ZoneID, req.ShippingAddress); err != nil {
 		if errors.Is(err, ErrZoneNotFound) {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
+			return c.JSON(http.StatusBadRequest, httputil.ErrorResponse{Message: err.Error()})
 		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error assigning zone"})
+		return httputil.WriteError(c, err, "error assigning zone")
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "shipping assigned successfully"})
@@ -82,28 +79,28 @@ func (h *ShippingHandler) AssignZone(c *echo.Context) error {
 
 // CreateZone handles POST /v1/delivery-zones
 func (h *ShippingHandler) CreateZone(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	var req CreateZoneRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request"); !ok {
+		return err
 	}
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+	if req.Price.IsNegative() {
+		return httputil.WriteError(c, domain.ErrValidation, "error creating delivery zone")
 	}
 
 	zone, err := h.service.CreateZone(
 		c.Request().Context(),
-		*claims.StoreID,
+		storeID,
 		req.Name,
-		decimal.NewFromFloat(req.Price),
+		req.Price,
 		req.EstimatedTime,
 	)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error creating delivery zone"})
+		return httputil.WriteError(c, err, "error creating delivery zone")
 	}
 
 	return c.JSON(http.StatusCreated, zone)
@@ -111,21 +108,18 @@ func (h *ShippingHandler) CreateZone(c *echo.Context) error {
 
 // DeleteZone handles DELETE /v1/delivery-zones/:id
 func (h *ShippingHandler) DeleteZone(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid zone id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid zone id")
+	if !ok {
+		return err
 	}
 
-	if err := h.service.DeleteZone(c.Request().Context(), *claims.StoreID, id); err != nil {
-		if errors.Is(err, ErrZoneNotFound) {
-			return c.JSON(http.StatusNotFound, map[string]string{"message": err.Error()})
-		}
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error deleting delivery zone"})
+	if err := h.service.DeleteZone(c.Request().Context(), storeID, id); err != nil {
+		return httputil.WriteError(c, err, "error deleting delivery zone")
 	}
 
 	return c.JSON(http.StatusOK, map[string]string{"message": "delivery zone deleted successfully"})
@@ -133,8 +127,10 @@ func (h *ShippingHandler) DeleteZone(c *echo.Context) error {
 
 // RegisterHandlers mounts shipping routes to the given group.
 func RegisterHandlers(g *echo.Group, h *ShippingHandler) {
+	adminOnly := auth.RequireRole(domain.RoleSuperadmin, domain.RoleStoreOwner)
+
 	g.GET("/delivery-zones", h.ListZones)
 	g.POST("/orders/:id/shipping", h.AssignZone)
-	g.POST("/delivery-zones", h.CreateZone)
-	g.DELETE("/delivery-zones/:id", h.DeleteZone)
+	g.POST("/delivery-zones", h.CreateZone, adminOnly)
+	g.DELETE("/delivery-zones/:id", h.DeleteZone, adminOnly)
 }

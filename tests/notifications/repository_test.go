@@ -19,7 +19,10 @@ func TestNotificationRepository_Create(t *testing.T) {
 	)
 	repo := notifications.NewRepository(db)
 
-	order := &domain.Order{StoreID: 1, Status: domain.OrderStatusPaid}
+	customer := &domain.Customer{StoreID: 1}
+	assert.NoError(t, db.Create(customer).Error)
+
+	order := &domain.Order{StoreID: 1, CustomerID: customer.ID, Status: domain.OrderStatusPaid}
 	err := db.Create(order).Error
 	assert.NoError(t, err)
 

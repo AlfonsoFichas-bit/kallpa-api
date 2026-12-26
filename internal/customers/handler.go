@@ -2,12 +2,11 @@ package customers
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/labstack/echo/v5"
 
-	"kallpa-api/internal/auth"
+	"kallpa-api/internal/platform/http/httputil"
 )
 
 // CustomerUpsertRequest holds the payload for upserting a customer.
@@ -36,18 +35,18 @@ func NewCustomerHandler(service CustomerService) *CustomerHandler {
 
 // ListCustomers handles GET /v1/customers
 func (h *CustomerHandler) ListCustomers(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	status := c.QueryParam("status")
 	if status == "" {
 		status = c.QueryParam("filter_status")
 	}
-	customers, err := h.service.GetCustomers(c.Request().Context(), *claims.StoreID, status)
+	customers, err := h.service.GetCustomers(c.Request().Context(), storeID, status)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching customers"})
+		return httputil.WriteError(c, err, "error fetching customers")
 	}
 
 	return c.JSON(http.StatusOK, customers)
@@ -55,22 +54,22 @@ func (h *CustomerHandler) ListCustomers(c *echo.Context) error {
 
 // GetCustomer handles GET /v1/customers/:id
 func (h *CustomerHandler) GetCustomer(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid customer id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid customer id")
+	if !ok {
+		return err
 	}
 
-	customer, err := h.service.GetCustomer(c.Request().Context(), *claims.StoreID, id)
+	customer, err := h.service.GetCustomer(c.Request().Context(), storeID, id)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error fetching customer"})
+		return httputil.WriteError(c, err, "error fetching customer")
 	}
 	if customer == nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"message": "customer not found"})
+		return httputil.WriteError(c, ErrCustomerNotFound, "error fetching customer")
 	}
 
 	return c.JSON(http.StatusOK, customer)
@@ -78,22 +77,19 @@ func (h *CustomerHandler) GetCustomer(c *echo.Context) error {
 
 // UpsertCustomer handles POST /v1/customers
 func (h *CustomerHandler) UpsertCustomer(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
 	var req CustomerUpsertRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
-	}
-	if err := c.Echo().Validator.Validate(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
+	if ok, err := httputil.BindAndValidate(c, &req, "invalid request"); !ok {
+		return err
 	}
 
-	customer, err := h.service.UpsertCustomerFromTelegram(c.Request().Context(), *claims.StoreID, req.TelegramID, req.Name)
+	customer, err := h.service.UpsertCustomerFromTelegram(c.Request().Context(), storeID, req.TelegramID, req.Name)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error upserting customer"})
+		return httputil.WriteError(c, err, "error upserting customer")
 	}
 
 	return c.JSON(http.StatusOK, customer)
@@ -101,28 +97,26 @@ func (h *CustomerHandler) UpsertCustomer(c *echo.Context) error {
 
 // UpdateCustomerProfile handles PATCH /v1/customers/:id
 func (h *CustomerHandler) UpdateCustomerProfile(c *echo.Context) error {
-	claims := auth.GetUserClaims(c)
-	if claims == nil || claims.StoreID == nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"message": "store context required"})
+	storeID, ok, err := httputil.RequireStoreID(c)
+	if !ok {
+		return err
 	}
 
-	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid customer id"})
+	id, ok, err := httputil.ParseIDParam(c, "id", "invalid customer id")
+	if !ok {
+		return err
 	}
 
 	var req CustomerProfileUpdateRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, map[string]string{"message": "invalid request"})
+	if ok, err := httputil.BindJSON(c, &req, "invalid request"); !ok {
+		return err
 	}
 	if req.Email != nil {
 		trimmed := strings.TrimSpace(*req.Email)
 		req.Email = &trimmed
 	}
-	if c.Echo().Validator != nil {
-		if err := c.Echo().Validator.Validate(&req); err != nil {
-			return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
-		}
+	if ok, err := httputil.ValidateStruct(c, &req); !ok {
+		return err
 	}
 
 	update := ProfileUpdate{
@@ -132,12 +126,12 @@ func (h *CustomerHandler) UpdateCustomerProfile(c *echo.Context) error {
 		Address:  trimOptionalString(req.Address),
 	}
 
-	customer, err := h.service.UpdateProfile(c.Request().Context(), *claims.StoreID, id, update)
+	customer, err := h.service.UpdateProfile(c.Request().Context(), storeID, id, update)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error updating customer"})
+		return httputil.WriteError(c, err, "error updating customer")
 	}
 	if customer == nil {
-		return c.JSON(http.StatusNotFound, map[string]string{"message": "customer not found"})
+		return httputil.WriteError(c, ErrCustomerNotFound, "error updating customer")
 	}
 
 	return c.JSON(http.StatusOK, customer)

@@ -2,8 +2,6 @@ package domain
 
 import (
 	"time"
-
-	"gorm.io/datatypes"
 )
 
 // ChatSession represents an active conversation with a customer.
@@ -12,9 +10,9 @@ type ChatSession struct {
 	StoreID    int64 `json:"store_id" gorm:"index"`
 	CustomerID int64 `json:"customer_id" gorm:"index"`
 
-	CurrentFlow *string        `json:"current_flow" gorm:"type:varchar(50)"`
-	CurrentStep *string        `json:"current_step" gorm:"type:varchar(50)"`
-	ContextData datatypes.JSON `json:"context_data" gorm:"type:json"`
+	CurrentFlow *string `json:"current_flow" gorm:"type:varchar(50)"`
+	CurrentStep *string `json:"current_step" gorm:"type:varchar(50)"`
+	ContextData JSON    `json:"context_data" gorm:"type:json"`
 
 	LastInteractionAt time.Time `json:"last_interaction_at" gorm:"autoUpdateTime"`
 	IsActive          bool      `json:"is_active" gorm:"default:true"`

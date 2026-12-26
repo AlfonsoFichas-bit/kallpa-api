@@ -2,19 +2,22 @@ package shipping
 
 import (
 	"context"
-	"errors"
 	"strings"
 
 	"github.com/shopspring/decimal"
 
 	"kallpa-api/internal/domain"
-	"kallpa-api/internal/sales"
 )
 
 var (
 	// ErrZoneNotFound indicates the delivery zone is not available for this store.
-	ErrZoneNotFound = errors.New("delivery zone not found or inactive")
+	ErrZoneNotFound = domain.NewNotFound("delivery zone not found or inactive")
 )
+
+// OrderShippingUpdater defines the order shipping update contract consumed by ShippingService.
+type OrderShippingUpdater interface {
+	ApplyOrderShipping(ctx context.Context, storeID, orderID int64, zoneID *int64, deliveryCost decimal.Decimal, shippingAddress *string) error
+}
 
 // ShippingService defines business operations for shipping and delivery zones.
 type ShippingService interface {
@@ -27,11 +30,11 @@ type ShippingService interface {
 
 type service struct {
 	repo         DeliveryZoneRepository
-	salesService sales.SalesService
+	salesService OrderShippingUpdater
 }
 
 // NewService creates a new ShippingService.
-func NewService(repo DeliveryZoneRepository, salesService sales.SalesService) ShippingService {
+func NewService(repo DeliveryZoneRepository, salesService OrderShippingUpdater) ShippingService {
 	return &service{
 		repo:         repo,
 		salesService: salesService,
@@ -114,9 +117,5 @@ func (s *service) CreateZone(ctx context.Context, storeID int64, name string, pr
 
 // DeleteZone removes a delivery zone.
 func (s *service) DeleteZone(ctx context.Context, storeID, zoneID int64) error {
-	err := s.repo.DeleteZone(ctx, storeID, zoneID)
-	if err != nil && err.Error() == "record not found" {
-		return ErrZoneNotFound
-	}
-	return err
+	return s.repo.DeleteZone(ctx, storeID, zoneID)
 }

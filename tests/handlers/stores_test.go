@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -187,5 +188,99 @@ func TestGetStore(t *testing.T) {
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
 
 		mockSvc.AssertExpectations(t)
+	})
+}
+
+func TestUpdateStore(t *testing.T) {
+	t.Run("Success - StoreOwner Updating Own Store", func(t *testing.T) {
+		e := setupEcho()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+
+		qr := "https://cdn.kallpa.bo/qr.png"
+		ownerID := int64(987654)
+		body, _ := json.Marshal(stores.UpdateStoreRequest{
+			QRImageURL:      &qr,
+			OwnerTelegramID: &ownerID,
+		})
+		req := httptest.NewRequest(http.MethodPatch, "/stores/1", bytes.NewReader(body))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/stores/:id", h.UpdateStore)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleStoreOwner})
+
+		expected := &domain.Store{ID: 1, Name: "Kallpa", QRImageURL: &qr, OwnerTelegramID: &ownerID}
+		mockSvc.On("UpdateStore", mock.Anything, int64(1), mock.MatchedBy(func(u stores.StoreUpdate) bool {
+			return u.QRImageURL != nil && *u.QRImageURL == qr && u.OwnerTelegramID != nil && *u.OwnerTelegramID == ownerID
+		})).Return(expected, nil).Once()
+
+		err := h.UpdateStore(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		mockSvc.AssertExpectations(t)
+	})
+
+	t.Run("Forbidden - SalesAgent Cannot Modify Store Settings", func(t *testing.T) {
+		e := setupEcho()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+
+		req := httptest.NewRequest(http.MethodPatch, "/stores/1", bytes.NewReader([]byte(`{"name":"Hack"}`)))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/stores/:id", h.UpdateStore)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleSalesAgent})
+
+		err := h.UpdateStore(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
+
+	t.Run("Forbidden - StoreOwner Cannot Modify Another Store", func(t *testing.T) {
+		e := setupEcho()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+
+		req := httptest.NewRequest(http.MethodPatch, "/stores/2", bytes.NewReader([]byte(`{"name":"Other"}`)))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/stores/:id", h.UpdateStore)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleStoreOwner})
+
+		err := h.UpdateStore(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusForbidden, rec.Code)
+	})
+
+	t.Run("Validation Failed - Invalid Currency Length", func(t *testing.T) {
+		e := setupEcho()
+		mockSvc := new(MockStoresService)
+		h := stores.NewHandler(mockSvc)
+
+		req := httptest.NewRequest(http.MethodPatch, "/stores/1", bytes.NewReader([]byte(`{"currency":"BO"}`)))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/stores/:id", h.UpdateStore)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID, Role: domain.RoleSuperadmin})
+
+		err := h.UpdateStore(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 }

@@ -38,3 +38,8 @@ func (r *PGRepository) ListAll(ctx context.Context) ([]domain.Store, error) {
 	err := r.db.WithContext(ctx).Where("is_active = ?", true).Find(&stores).Error
 	return stores, err
 }
+
+// Update persists configuration updates on an existing store.
+func (r *PGRepository) Update(ctx context.Context, store *domain.Store) error {
+	return r.db.WithContext(ctx).Save(store).Error
+}

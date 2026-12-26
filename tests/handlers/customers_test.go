@@ -62,6 +62,27 @@ func TestListCustomers(t *testing.T) {
 		mockSvc.AssertExpectations(t)
 	})
 
+	t.Run("Success - filter_status Query Param Fallback", func(t *testing.T) {
+		mockSvc := new(MockCustomerService)
+		h := customers.NewCustomerHandler(mockSvc)
+
+		req := httptest.NewRequest(http.MethodGet, "/customers?filter_status=customer", nil)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		fullName := "Buyer Customer"
+		expectedCustomers := []domain.Customer{{ID: 2, FullName: &fullName, Status: "active"}}
+		mockSvc.On("GetCustomers", mock.Anything, storeID, "customer").Return(expectedCustomers, nil).Once()
+
+		err := h.ListCustomers(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		mockSvc.AssertExpectations(t)
+	})
+
 	t.Run("Unauthorized - No Claims", func(t *testing.T) {
 		mockSvc := new(MockCustomerService)
 		h := customers.NewCustomerHandler(mockSvc)
@@ -286,5 +307,118 @@ func TestUpsertCustomer(t *testing.T) {
 		err := h.UpsertCustomer(c)
 		assert.NoError(t, err)
 		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+}
+
+func TestUpdateCustomerProfile(t *testing.T) {
+	e := echo.New()
+	e.Validator = &CustomersCustomValidator{validator: validator.New()}
+
+	t.Run("Success", func(t *testing.T) {
+		mockSvc := new(MockCustomerService)
+		h := customers.NewCustomerHandler(mockSvc)
+
+		fullName := "Juan Pérez"
+		phone := "77712345"
+		email := "juan@example.com"
+		addr := "Av. Arce #2140"
+		reqBody := customers.CustomerProfileUpdateRequest{
+			FullName: &fullName,
+			Phone:    &phone,
+			Email:    &email,
+			Address:  &addr,
+		}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPatch, "/customers/10", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/customers/:id", h.UpdateCustomerProfile)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		claims := &auth.CustomClaims{StoreID: &storeID}
+		c.Set(auth.ContextKeyUser, claims)
+
+		expected := &domain.Customer{
+			ID:       10,
+			StoreID:  storeID,
+			FullName: &fullName,
+			Phone:    &phone,
+			Email:    &email,
+			Address:  &addr,
+		}
+		mockSvc.On(
+			"UpdateProfile",
+			mock.Anything,
+			storeID,
+			int64(10),
+			mock.MatchedBy(func(u customers.ProfileUpdate) bool {
+				return u.FullName != nil && *u.FullName == fullName &&
+					u.Phone != nil && *u.Phone == phone &&
+					u.Email != nil && *u.Email == email &&
+					u.Address != nil && *u.Address == addr
+			}),
+		).Return(expected, nil)
+
+		err := h.UpdateCustomerProfile(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var res domain.Customer
+		assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+		if assert.NotNil(t, res.Address) {
+			assert.Equal(t, addr, *res.Address)
+		}
+		mockSvc.AssertExpectations(t)
+	})
+
+	t.Run("Validation Failed - Invalid Email", func(t *testing.T) {
+		mockSvc := new(MockCustomerService)
+		h := customers.NewCustomerHandler(mockSvc)
+
+		badEmail := "not-an-email"
+		reqBody := customers.CustomerProfileUpdateRequest{Email: &badEmail}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPatch, "/customers/10", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/customers/:id", h.UpdateCustomerProfile)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		err := h.UpdateCustomerProfile(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("Not Found", func(t *testing.T) {
+		mockSvc := new(MockCustomerService)
+		h := customers.NewCustomerHandler(mockSvc)
+
+		phone := "70000000"
+		reqBody := customers.CustomerProfileUpdateRequest{Phone: &phone}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPatch, "/customers/999", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+		e.PATCH("/customers/:id", h.UpdateCustomerProfile)
+		e.Router().Route(c)
+
+		storeID := int64(1)
+		c.Set(auth.ContextKeyUser, &auth.CustomClaims{StoreID: &storeID})
+
+		mockSvc.On("UpdateProfile", mock.Anything, storeID, int64(999), mock.Anything).Return(nil, nil)
+
+		err := h.UpdateCustomerProfile(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 }

@@ -30,6 +30,9 @@ func TestShippingService_ListStoreZones(t *testing.T) {
 		assert.Len(t, result, 2)
 		assert.Equal(t, int64(-1), result[0].ID) // Pickup zone added automatically
 		assert.Equal(t, "Recojo en tienda", result[0].Name)
+		if assert.NotNil(t, result[0].EstimatedTime) {
+			assert.Equal(t, "Inmediato", *result[0].EstimatedTime)
+		}
 		assert.Equal(t, int64(1), result[1].ID) // Actual DB zone
 	})
 
@@ -48,9 +51,17 @@ func TestShippingService_AssignZoneToOrder(t *testing.T) {
 	svc := shipping.NewService(mockRepo, mockSales)
 
 	t.Run("Assign Virtual Pickup", func(t *testing.T) {
-		mockSales.On("RecalculateOrderTotal", mock.Anything, int64(1), int64(2), mock.MatchedBy(func(d decimal.Decimal) bool {
-			return d.Equal(decimal.NewFromInt(0))
-		})).Return(nil).Once()
+		mockSales.On(
+			"ApplyOrderShipping",
+			mock.Anything,
+			int64(1),
+			int64(2),
+			(*int64)(nil),
+			mock.MatchedBy(func(d decimal.Decimal) bool {
+				return d.Equal(decimal.NewFromInt(0))
+			}),
+			(*string)(nil),
+		).Return(nil).Once()
 
 		err := svc.AssignZoneToOrder(context.Background(), 1, 2, -1) // -1 is Pickup
 		assert.NoError(t, err)
@@ -60,11 +71,46 @@ func TestShippingService_AssignZoneToOrder(t *testing.T) {
 		zone := &domain.DeliveryZone{ID: 10, IsActive: true, Price: decimal.NewFromFloat(20.5)}
 		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(zone, nil).Once()
 
-		mockSales.On("RecalculateOrderTotal", mock.Anything, int64(1), int64(2), mock.MatchedBy(func(d decimal.Decimal) bool {
-			return d.Equal(decimal.NewFromFloat(20.5))
-		})).Return(nil).Once()
+		mockSales.On(
+			"ApplyOrderShipping",
+			mock.Anything,
+			int64(1),
+			int64(2),
+			mock.MatchedBy(func(id *int64) bool {
+				return id != nil && *id == 10
+			}),
+			mock.MatchedBy(func(d decimal.Decimal) bool {
+				return d.Equal(decimal.NewFromFloat(20.5))
+			}),
+			(*string)(nil),
+		).Return(nil).Once()
 
 		err := svc.AssignZoneToOrder(context.Background(), 1, 2, 10)
+		assert.NoError(t, err)
+	})
+
+	t.Run("Assign Valid Zone With Explicit Address", func(t *testing.T) {
+		zone := &domain.DeliveryZone{ID: 10, IsActive: true, Price: decimal.NewFromFloat(20.5)}
+		addr := "Av. Arce #2140"
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(zone, nil).Once()
+
+		mockSales.On(
+			"ApplyOrderShipping",
+			mock.Anything,
+			int64(1),
+			int64(2),
+			mock.MatchedBy(func(id *int64) bool {
+				return id != nil && *id == 10
+			}),
+			mock.MatchedBy(func(d decimal.Decimal) bool {
+				return d.Equal(decimal.NewFromFloat(20.5))
+			}),
+			mock.MatchedBy(func(a *string) bool {
+				return a != nil && *a == addr
+			}),
+		).Return(nil).Once()
+
+		err := svc.AssignZoneToOrderWithAddress(context.Background(), 1, 2, 10, &addr)
 		assert.NoError(t, err)
 	})
 
@@ -91,11 +137,19 @@ func TestShippingService_AssignZoneToOrder(t *testing.T) {
 		assert.Equal(t, "db error", err.Error())
 	})
 
-	t.Run("Sales Service Error on RecalculateOrderTotal", func(t *testing.T) {
+	t.Run("Sales Service Error on ApplyOrderShipping", func(t *testing.T) {
 		zone := &domain.DeliveryZone{ID: 10, IsActive: true, Price: decimal.NewFromFloat(20.5)}
 		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(zone, nil).Once()
 
-		mockSales.On("RecalculateOrderTotal", mock.Anything, int64(1), int64(2), mock.AnythingOfType("decimal.Decimal")).Return(errors.New("sales service error")).Once()
+		mockSales.On(
+			"ApplyOrderShipping",
+			mock.Anything,
+			int64(1),
+			int64(2),
+			mock.Anything,
+			mock.AnythingOfType("decimal.Decimal"),
+			(*string)(nil),
+		).Return(errors.New("sales service error")).Once()
 
 		err := svc.AssignZoneToOrder(context.Background(), 1, 2, 10)
 		assert.Error(t, err)
@@ -108,20 +162,26 @@ func TestShippingService_CreateZone(t *testing.T) {
 	mockSales := new(MockSalesService)
 	svc := shipping.NewService(mockRepo, mockSales)
 
-	t.Run("Success", func(t *testing.T) {
-		mockRepo.On("CreateZone", mock.Anything, mock.AnythingOfType("*domain.DeliveryZone")).Return(nil).Once()
+	t.Run("Success With EstimatedTime", func(t *testing.T) {
+		eta := " 30-45 min "
+		mockRepo.On("CreateZone", mock.Anything, mock.MatchedBy(func(z *domain.DeliveryZone) bool {
+			return z.Name == "North" && z.EstimatedTime != nil && *z.EstimatedTime == "30-45 min"
+		})).Return(nil).Once()
 
-		zone, err := svc.CreateZone(context.Background(), 1, "North", decimal.NewFromFloat(15.0))
+		zone, err := svc.CreateZone(context.Background(), 1, "North", decimal.NewFromFloat(15.0), &eta)
 		assert.NoError(t, err)
 		assert.NotNil(t, zone)
 		assert.Equal(t, "North", zone.Name)
+		if assert.NotNil(t, zone.EstimatedTime) {
+			assert.Equal(t, "30-45 min", *zone.EstimatedTime)
+		}
 		assert.True(t, zone.IsActive)
 	})
 
 	t.Run("Repository Error", func(t *testing.T) {
 		mockRepo.On("CreateZone", mock.Anything, mock.AnythingOfType("*domain.DeliveryZone")).Return(errors.New("db error")).Once()
 
-		zone, err := svc.CreateZone(context.Background(), 1, "North", decimal.NewFromFloat(15.0))
+		zone, err := svc.CreateZone(context.Background(), 1, "North", decimal.NewFromFloat(15.0), nil)
 		assert.Error(t, err)
 		assert.Equal(t, "db error", err.Error())
 		assert.Nil(t, zone)

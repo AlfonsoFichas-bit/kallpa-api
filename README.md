@@ -23,6 +23,12 @@ Variables de entorno (o `.env`):
 | `IDLE_TIMEOUT` | `60s` | Timeout de conexión inactiva |
 | `RATE_LIMIT_REQUESTS` | `100` | Máximo de requests por ventana |
 | `RATE_LIMIT_WINDOW` | `1m` | Ventana de rate limiting |
+| `AI_PROVIDER` | `dummy` (o `deepseek` si hay key) | Proveedor LLM (`deepseek` o `dummy`) |
+| `AI_API_KEY` | `` | API Key del LLM (también acepta `DEEPSEEK_API_KEY`) |
+| `AI_BASE_URL` | `https://api.deepseek.com/v1` | Base URL compatible con OpenAI/DeepSeek (`DEEPSEEK_BASE_URL`) |
+| `AI_MODEL` | `deepseek-chat` | Modelo de chat (`DEEPSEEK_MODEL`) |
+| `AI_TIMEOUT` | `25s` | Timeout HTTP hacia el proveedor LLM |
+| `TELEGRAM_BASE_URL` | `https://api.telegram.org` | Base URL del servidor de Telegram Bot API |
 
 ## Ejecución
 
@@ -44,4 +50,5 @@ go vet ./...
 ## Documentación
 
 - Endpoints y contratos: `docs/API.md`
+- Plan y matriz de paridad 1:1 con Python: `docs/PARITY_PLAN.md`
 - (Opcional) Swagger/OpenAPI no está incluido en esta versión.

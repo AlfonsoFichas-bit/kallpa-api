@@ -75,6 +75,60 @@ func TestProcessMessage(t *testing.T) {
 		mockSvc.AssertExpectations(t)
 	})
 
+	t.Run("Success With OrderID And QRURL And StoreID Override", func(t *testing.T) {
+		mockSvc := new(MockChatService)
+		h := chat.NewHandler(mockSvc)
+
+		// Payload attempts store_id=99, must be overridden by JWT claims StoreID=1
+		reqBody := chat.MessageRequest{
+			StoreID:        99,
+			ChatID:         "12345",
+			TelegramUserID: 98765,
+			UserName:       "Ana",
+			Message:        "Quiero 2 poleras talla M",
+		}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPost, "/conversations/message", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		claims := &auth.CustomClaims{StoreID: &storeID}
+		c.Set(auth.ContextKeyUser, claims)
+
+		orderID := int64(42)
+		qrURL := "https://cdn.kallpa.bo/qr-store-1.png"
+		expectedRes := &chat.MessageResponse{
+			Reply:   "✅ ¡Pedido #42 creado con éxito!\nTotal a Pagar: 160 Bs.",
+			Intent:  "confirm_order",
+			OrderID: &orderID,
+			QRURL:   &qrURL,
+		}
+
+		expectedReq := reqBody
+		expectedReq.StoreID = storeID
+
+		mockSvc.On("ProcessMessage", mock.Anything, &expectedReq).Return(expectedRes, nil).Once()
+
+		err := h.ProcessMessage(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusOK, rec.Code)
+
+		var res chat.MessageResponse
+		assert.NoError(t, json.Unmarshal(rec.Body.Bytes(), &res))
+		assert.Equal(t, "confirm_order", res.Intent)
+		if assert.NotNil(t, res.OrderID) {
+			assert.Equal(t, int64(42), *res.OrderID)
+		}
+		if assert.NotNil(t, res.QRURL) {
+			assert.Equal(t, qrURL, *res.QRURL)
+		}
+
+		mockSvc.AssertExpectations(t)
+	})
+
 	t.Run("Unauthorized - No Claims", func(t *testing.T) {
 		mockSvc := new(MockChatService)
 		h := chat.NewHandler(mockSvc)

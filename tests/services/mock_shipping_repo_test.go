@@ -69,6 +69,22 @@ func (m *MockSalesService) GetOrder(ctx context.Context, storeID, orderID int64)
 	return nil, args.Error(1)
 }
 
+func (m *MockSalesService) GetLatestOpenOrderByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+	args := m.Called(ctx, storeID, customerID)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Order), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockSalesService) ConfirmPaymentProof(ctx context.Context, storeID, customerID int64, proofURL string) (*domain.Order, error) {
+	args := m.Called(ctx, storeID, customerID, proofURL)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Order), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
 func (m *MockSalesService) UpdateOrderStatus(ctx context.Context, storeID, orderID int64, newStatus domain.OrderStatus) error {
 	args := m.Called(ctx, storeID, orderID, newStatus)
 	return args.Error(0)
@@ -76,5 +92,16 @@ func (m *MockSalesService) UpdateOrderStatus(ctx context.Context, storeID, order
 
 func (m *MockSalesService) RecalculateOrderTotal(ctx context.Context, storeID, orderID int64, deliveryCost decimal.Decimal) error {
 	args := m.Called(ctx, storeID, orderID, deliveryCost)
+	return args.Error(0)
+}
+
+func (m *MockSalesService) ApplyOrderShipping(
+	ctx context.Context,
+	storeID, orderID int64,
+	zoneID *int64,
+	deliveryCost decimal.Decimal,
+	shippingAddress *string,
+) error {
+	args := m.Called(ctx, storeID, orderID, zoneID, deliveryCost, shippingAddress)
 	return args.Error(0)
 }

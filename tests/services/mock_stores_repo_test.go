@@ -28,3 +28,8 @@ func (m *MockStoreRepository) ListAll(ctx context.Context) ([]domain.Store, erro
 	}
 	return nil, args.Error(1)
 }
+
+func (m *MockStoreRepository) Update(ctx context.Context, store *domain.Store) error {
+	args := m.Called(ctx, store)
+	return args.Error(0)
+}

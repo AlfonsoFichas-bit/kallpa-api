@@ -278,6 +278,25 @@ func TestSalesService_UpdateOrderStatus(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("Valid Direct Transition Paid To Shipped", func(t *testing.T) {
+		order := &domain.Order{ID: 2, Status: domain.OrderStatusPaid}
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(2)).Return(order, nil).Once()
+		mockRepo.On("UpdateStatus", mock.Anything, int64(1), int64(2), domain.OrderStatusShipped).Return(nil).Once()
+
+		err := svc.UpdateOrderStatus(context.Background(), 1, 2, domain.OrderStatusShipped)
+		assert.NoError(t, err)
+	})
+
+	t.Run("Valid Direct Transition Draft To Paid Executes Atomic ConfirmPayment", func(t *testing.T) {
+		draft := &domain.Order{ID: 3, StoreID: 1, CustomerID: 5, Status: domain.OrderStatusDraft}
+		paid := &domain.Order{ID: 3, StoreID: 1, CustomerID: 5, Status: domain.OrderStatusPaid}
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(3)).Return(draft, nil).Once()
+		mockRepo.On("ConfirmPayment", mock.Anything, int64(1), int64(3), "").Return(paid, nil).Once()
+
+		err := svc.UpdateOrderStatus(context.Background(), 1, 3, domain.OrderStatusPaid)
+		assert.NoError(t, err)
+	})
+
 	t.Run("Invalid Transition", func(t *testing.T) {
 		order := &domain.Order{ID: 1, Status: domain.OrderStatusDelivered}
 		mockRepo.On("GetByID", mock.Anything, int64(1), int64(1)).Return(order, nil).Once()
@@ -410,4 +429,249 @@ func TestSalesService_CreateOrder_Totals(t *testing.T) {
 
 	assert.True(t, created.Subtotal.Equal(expectedSubtotal), "expected subtotal %s, got %s", expectedSubtotal, created.Subtotal)
 	assert.True(t, created.Total.Equal(expectedTotal), "expected total %s, got %s", expectedTotal, created.Total)
+}
+
+func TestSalesService_GetLatestOpenOrderByCustomer(t *testing.T) {
+	mockRepo := new(MockOrderRepository)
+	mockInvRepo := new(MockProductRepository)
+	mockCustRepo := new(MockCustomerRepository)
+	svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+	t.Run("Success", func(t *testing.T) {
+		openOrder := &domain.Order{
+			ID:         42,
+			StoreID:    1,
+			CustomerID: 10,
+			Status:     domain.OrderStatusPendingPayment,
+		}
+		mockRepo.On("FindLatestOpenByCustomer", mock.Anything, int64(1), int64(10)).Return(openOrder, nil).Once()
+
+		got, err := svc.GetLatestOpenOrderByCustomer(context.Background(), 1, 10)
+		assert.NoError(t, err)
+		assert.NotNil(t, got)
+		assert.Equal(t, int64(42), got.ID)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Not Found", func(t *testing.T) {
+		mockRepo.On("FindLatestOpenByCustomer", mock.Anything, int64(1), int64(10)).Return(nil, nil).Once()
+
+		got, err := svc.GetLatestOpenOrderByCustomer(context.Background(), 1, 10)
+		assert.NoError(t, err)
+		assert.Nil(t, got)
+		mockRepo.AssertExpectations(t)
+	})
+}
+
+func TestSalesService_ConfirmPaymentProof(t *testing.T) {
+	t.Run("Confirms PendingPayment Order and Publishes Sale Alert", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		mockPublisher := new(MockSaleAlertPublisher)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo, sales.WithSaleAlertPublisher(mockPublisher))
+
+		openOrder := &domain.Order{
+			ID:         50,
+			StoreID:    1,
+			CustomerID: 7,
+			Status:     domain.OrderStatusPendingPayment,
+			Total:      decimal.NewFromInt(200),
+		}
+		proof := "https://api.telegram.org/file/bot1/proof.jpg"
+		paidOrder := &domain.Order{
+			ID:              50,
+			StoreID:         1,
+			CustomerID:      7,
+			Status:          domain.OrderStatusPaid,
+			Total:           decimal.NewFromInt(200),
+			PaymentProofURL: &proof,
+		}
+
+		mockRepo.On("FindLatestOpenByCustomer", mock.Anything, int64(1), int64(7)).Return(openOrder, nil).Once()
+		mockRepo.On("ConfirmPayment", mock.Anything, int64(1), int64(50), proof).Return(paidOrder, nil).Once()
+		mockPublisher.On("PublishSaleConfirmed", mock.Anything, paidOrder).Return(nil).Once()
+
+		got, err := svc.ConfirmPaymentProof(context.Background(), 1, 7, proof)
+		assert.NoError(t, err)
+		assert.Equal(t, paidOrder, got)
+
+		mockRepo.AssertExpectations(t)
+		mockPublisher.AssertExpectations(t)
+	})
+
+	t.Run("Confirms Draft Order via Controlled Fallback and Ignores Non-Fatal Alert Error", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		mockPublisher := new(MockSaleAlertPublisher)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo, sales.WithSaleAlertPublisher(mockPublisher))
+
+		draftOrder := &domain.Order{
+			ID:         51,
+			StoreID:    1,
+			CustomerID: 7,
+			Status:     domain.OrderStatusDraft,
+			Total:      decimal.NewFromInt(90),
+		}
+		proof := "https://api.telegram.org/file/bot1/proof2.jpg"
+		paidOrder := &domain.Order{
+			ID:              51,
+			StoreID:         1,
+			CustomerID:      7,
+			Status:          domain.OrderStatusPaid,
+			Total:           decimal.NewFromInt(90),
+			PaymentProofURL: &proof,
+		}
+
+		mockRepo.On("FindLatestOpenByCustomer", mock.Anything, int64(1), int64(7)).Return(draftOrder, nil).Once()
+		mockRepo.On("ConfirmPayment", mock.Anything, int64(1), int64(51), proof).Return(paidOrder, nil).Once()
+		mockPublisher.On("PublishSaleConfirmed", mock.Anything, paidOrder).Return(errors.New("telegram owner offline")).Once()
+
+		got, err := svc.ConfirmPaymentProof(context.Background(), 1, 7, proof)
+		assert.NoError(t, err)
+		assert.Equal(t, paidOrder, got)
+
+		mockRepo.AssertExpectations(t)
+		mockPublisher.AssertExpectations(t)
+	})
+
+	t.Run("Returns ErrNoPendingOrder When Customer Has No Open Order", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+		mockRepo.On("FindLatestOpenByCustomer", mock.Anything, int64(1), int64(7)).Return(nil, nil).Once()
+
+		got, err := svc.ConfirmPaymentProof(context.Background(), 1, 7, "https://example.com/p.jpg")
+		assert.ErrorIs(t, err, sales.ErrNoPendingOrder)
+		assert.Nil(t, got)
+	})
+
+	t.Run("UpdateOrderStatus PendingPayment To Paid Executes Atomic ConfirmPayment and Publishes Alert", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		mockPublisher := new(MockSaleAlertPublisher)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo, sales.WithSaleAlertPublisher(mockPublisher))
+
+		pending := &domain.Order{ID: 60, StoreID: 1, CustomerID: 9, Status: domain.OrderStatusPendingPayment}
+		paid := &domain.Order{ID: 60, StoreID: 1, CustomerID: 9, Status: domain.OrderStatusPaid}
+
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(60)).Return(pending, nil).Once()
+		mockRepo.On("ConfirmPayment", mock.Anything, int64(1), int64(60), "").Return(paid, nil).Once()
+		mockPublisher.On("PublishSaleConfirmed", mock.Anything, paid).Return(nil).Once()
+
+		err := svc.UpdateOrderStatus(context.Background(), 1, 60, domain.OrderStatusPaid)
+		assert.NoError(t, err)
+
+		mockRepo.AssertExpectations(t)
+		mockPublisher.AssertExpectations(t)
+	})
+}
+
+func TestSalesService_ApplyOrderShipping(t *testing.T) {
+	t.Run("Pickup Zone Clears DeliveryZoneID And Sets Recojo En Tienda", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+		prevZone := int64(3)
+		order := &domain.Order{
+			ID:             10,
+			StoreID:        1,
+			Subtotal:       decimal.NewFromInt(120),
+			DeliveryCost:   decimal.NewFromInt(15),
+			DeliveryZoneID: &prevZone,
+		}
+
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(10)).Return(order, nil).Once()
+		mockRepo.On("Update", mock.Anything, mock.MatchedBy(func(o *domain.Order) bool {
+			return o.DeliveryZoneID == nil &&
+				o.ShippingAddress != nil &&
+				*o.ShippingAddress == "Recojo en Tienda" &&
+				o.DeliveryCost.Equal(decimal.NewFromInt(0)) &&
+				o.Total.Equal(decimal.NewFromInt(120))
+		})).Return(nil).Once()
+
+		err := svc.ApplyOrderShipping(context.Background(), 1, 10, nil, decimal.NewFromInt(0), nil)
+		assert.NoError(t, err)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Delivery Zone Persists ZoneID And Uses Customer Address Fallback", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+		custAddr := "Av. Arce #2140, Sopocachi"
+		pickup := "Recojo en Tienda"
+		order := &domain.Order{
+			ID:              11,
+			StoreID:         1,
+			Subtotal:        decimal.NewFromInt(100),
+			ShippingAddress: &pickup,
+			Customer:        &domain.Customer{ID: 5, Address: &custAddr},
+		}
+
+		zoneID := int64(4)
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(11)).Return(order, nil).Once()
+		mockRepo.On("Update", mock.Anything, mock.MatchedBy(func(o *domain.Order) bool {
+			return o.DeliveryZoneID != nil &&
+				*o.DeliveryZoneID == 4 &&
+				o.ShippingAddress != nil &&
+				*o.ShippingAddress == custAddr &&
+				o.DeliveryCost.Equal(decimal.NewFromInt(20)) &&
+				o.Total.Equal(decimal.NewFromInt(120))
+		})).Return(nil).Once()
+
+		err := svc.ApplyOrderShipping(context.Background(), 1, 11, &zoneID, decimal.NewFromInt(20), nil)
+		assert.NoError(t, err)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Delivery Zone With Explicit Address Overrides Existing Address", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+		oldAddr := "Dirección antigua"
+		newAddr := " Calle 21 de Calacoto #100 "
+		order := &domain.Order{
+			ID:              12,
+			StoreID:         1,
+			Subtotal:        decimal.NewFromInt(80),
+			ShippingAddress: &oldAddr,
+		}
+
+		zoneID := int64(7)
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(12)).Return(order, nil).Once()
+		mockRepo.On("Update", mock.Anything, mock.MatchedBy(func(o *domain.Order) bool {
+			return o.DeliveryZoneID != nil &&
+				*o.DeliveryZoneID == 7 &&
+				o.ShippingAddress != nil &&
+				*o.ShippingAddress == "Calle 21 de Calacoto #100" &&
+				o.Total.Equal(decimal.NewFromInt(95))
+		})).Return(nil).Once()
+
+		err := svc.ApplyOrderShipping(context.Background(), 1, 12, &zoneID, decimal.NewFromInt(15), &newAddr)
+		assert.NoError(t, err)
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Order Not Found", func(t *testing.T) {
+		mockRepo := new(MockOrderRepository)
+		mockInvRepo := new(MockProductRepository)
+		mockCustRepo := new(MockCustomerRepository)
+		svc := sales.NewService(mockRepo, mockInvRepo, mockCustRepo)
+
+		mockRepo.On("GetByID", mock.Anything, int64(1), int64(999)).Return(nil, nil).Once()
+
+		err := svc.ApplyOrderShipping(context.Background(), 1, 999, nil, decimal.NewFromInt(0), nil)
+		assert.ErrorContains(t, err, "order not found")
+	})
 }

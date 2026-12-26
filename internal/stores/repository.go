@@ -10,4 +10,5 @@ import (
 type Repository interface {
 	GetByID(ctx context.Context, storeID int64) (*domain.Store, error)
 	ListAll(ctx context.Context) ([]domain.Store, error)
+	Update(ctx context.Context, store *domain.Store) error
 }

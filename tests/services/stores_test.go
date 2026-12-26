@@ -100,3 +100,56 @@ func TestStoreService_ListActiveStores(t *testing.T) {
 		mockRepo.AssertExpectations(t)
 	})
 }
+
+func TestStoreService_UpdateStore(t *testing.T) {
+	t.Run("Success - Partial Update Normalizes Currency And Persists Settings", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		existing := &domain.Store{
+			ID:       1,
+			Name:     "Kallpa Boutique",
+			Currency: "BOB",
+			IsActive: true,
+		}
+		newName := "  Kallpa Flagship  "
+		newCurrency := " usd "
+		newQR := "https://cdn.kallpa.bo/new-qr.png"
+		ownerTG := int64(123456789)
+
+		mockRepo.On("GetByID", mock.Anything, int64(1)).Return(existing, nil).Once()
+		mockRepo.On("Update", mock.Anything, mock.MatchedBy(func(s *domain.Store) bool {
+			return s.Name == "Kallpa Flagship" &&
+				s.Currency == "USD" &&
+				s.QRImageURL != nil && *s.QRImageURL == newQR &&
+				s.OwnerTelegramID != nil && *s.OwnerTelegramID == ownerTG &&
+				len(s.Settings) > 0
+		})).Return(nil).Once()
+
+		updated, err := svc.UpdateStore(context.Background(), 1, stores.StoreUpdate{
+			Name:            &newName,
+			Currency:        &newCurrency,
+			QRImageURL:      &newQR,
+			OwnerTelegramID: &ownerTG,
+			Settings:        map[string]any{"system_prompt": "Vendedor experto"},
+		})
+		assert.NoError(t, err)
+		if assert.NotNil(t, updated) {
+			assert.Equal(t, "Kallpa Flagship", updated.Name)
+			assert.Equal(t, "USD", updated.Currency)
+		}
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Store Not Found", func(t *testing.T) {
+		mockRepo := new(MockStoreRepository)
+		svc := stores.NewService(mockRepo)
+
+		mockRepo.On("GetByID", mock.Anything, int64(404)).Return(nil, nil).Once()
+
+		updated, err := svc.UpdateStore(context.Background(), 404, stores.StoreUpdate{})
+		assert.ErrorIs(t, err, stores.ErrStoreNotFound)
+		assert.Nil(t, updated)
+		mockRepo.AssertExpectations(t)
+	})
+}

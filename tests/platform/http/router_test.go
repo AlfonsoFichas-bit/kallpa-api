@@ -87,3 +87,20 @@ func TestRouter_Ready(t *testing.T) {
 		assert.Equal(t, "error", res["status"])
 	})
 }
+
+func TestRouter_CORSPreflight(t *testing.T) {
+	db := setupTestDB(t)
+	e := httpapi.NewRouter(db, testConfig())
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodOptions, "/v1/orders", http.NoBody)
+	req.Header.Set("Origin", "https://dashboard.kallpa.app")
+	req.Header.Set("Access-Control-Request-Method", http.MethodPatch)
+	req.Header.Set("Access-Control-Request-Headers", "Authorization, Content-Type, Idempotency-Key")
+	rec := httptest.NewRecorder()
+
+	e.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Contains(t, rec.Header().Get("Access-Control-Allow-Methods"), http.MethodPatch)
+	assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Authorization")
+	assert.Contains(t, rec.Header().Get("Access-Control-Allow-Headers"), "Idempotency-Key")
+}

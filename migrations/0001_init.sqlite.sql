@@ -105,6 +105,7 @@ CREATE TABLE orders (
     shipping_address TEXT,
     payment_proof_url TEXT,
     notes TEXT,
+    idempotency_key VARCHAR(255) UNIQUE,
     created_at DATETIME,
     updated_at DATETIME
 );

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/shopspring/decimal"
 
@@ -12,33 +14,67 @@ import (
 	"kallpa-api/internal/inventory"
 )
 
+const pickupShippingAddress = "Recojo en Tienda"
+
 var (
 	// ErrInvalidStatusTransition occurs when attempting an illegal order status change.
 	ErrInvalidStatusTransition = errors.New("invalid status transition")
+	// ErrNoPendingOrder occurs when confirming a payment receipt for a customer without any open order.
+	ErrNoPendingOrder = errors.New("no pending order found for customer")
 )
+
+// SaleAlertPublisher emits dashboard and owner notifications when an order payment is confirmed.
+type SaleAlertPublisher interface {
+	PublishSaleConfirmed(ctx context.Context, order *domain.Order) error
+}
+
+// ServiceOption configures optional collaborators on SalesService.
+type ServiceOption func(*service)
+
+// WithSaleAlertPublisher attaches a publisher triggered after an order transitions to paid.
+func WithSaleAlertPublisher(publisher SaleAlertPublisher) ServiceOption {
+	return func(s *service) {
+		s.alertPublisher = publisher
+	}
+}
 
 // SalesService defines business operations for orders and sales.
 type SalesService interface {
 	ListOrders(ctx context.Context, storeID int64, status string) ([]domain.Order, error)
 	CreateOrder(ctx context.Context, storeID int64, order *domain.Order) (*domain.Order, error)
 	GetOrder(ctx context.Context, storeID, orderID int64) (*domain.Order, error)
+	GetLatestOpenOrderByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error)
+	ConfirmPaymentProof(ctx context.Context, storeID, customerID int64, proofURL string) (*domain.Order, error)
 	UpdateOrderStatus(ctx context.Context, storeID, orderID int64, newStatus domain.OrderStatus) error
 	RecalculateOrderTotal(ctx context.Context, storeID, orderID int64, deliveryCost decimal.Decimal) error
+	ApplyOrderShipping(ctx context.Context, storeID, orderID int64, zoneID *int64, deliveryCost decimal.Decimal, shippingAddress *string) error
 }
 
 type service struct {
-	repo          OrderRepository
-	inventoryRepo inventory.ProductRepository
-	customerRepo  customers.CustomerRepository
+	repo           OrderRepository
+	inventoryRepo  inventory.ProductRepository
+	customerRepo   customers.CustomerRepository
+	alertPublisher SaleAlertPublisher
 }
 
 // NewService creates a new SalesService.
-func NewService(repo OrderRepository, inventoryRepo inventory.ProductRepository, customerRepo customers.CustomerRepository) SalesService {
-	return &service{
+func NewService(
+	repo OrderRepository,
+	inventoryRepo inventory.ProductRepository,
+	customerRepo customers.CustomerRepository,
+	opts ...ServiceOption,
+) SalesService {
+	svc := &service{
 		repo:          repo,
 		inventoryRepo: inventoryRepo,
 		customerRepo:  customerRepo,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(svc)
+		}
+	}
+	return svc
 }
 
 // ListOrders retrieves a list of orders.
@@ -128,6 +164,36 @@ func (s *service) GetOrder(ctx context.Context, storeID, orderID int64) (*domain
 	return s.repo.GetByID(ctx, storeID, orderID)
 }
 
+// GetLatestOpenOrderByCustomer returns the customer's most recent pending_payment or draft order in the store.
+func (s *service) GetLatestOpenOrderByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+	return s.repo.FindLatestOpenByCustomer(ctx, storeID, customerID)
+}
+
+// ConfirmPaymentProof verifies and confirms payment for the customer's latest open order
+// (pending_payment preferred, with controlled fallback to draft), stores the payment proof URL,
+// increments customer LTV, promotes customer status to active, and publishes sale alerts.
+func (s *service) ConfirmPaymentProof(ctx context.Context, storeID, customerID int64, proofURL string) (*domain.Order, error) {
+	openOrder, err := s.repo.FindLatestOpenByCustomer(ctx, storeID, customerID)
+	if err != nil {
+		return nil, err
+	}
+	if openOrder == nil {
+		return nil, ErrNoPendingOrder
+	}
+
+	if openOrder.Status != domain.OrderStatusPendingPayment && openOrder.Status != domain.OrderStatusDraft {
+		return nil, ErrInvalidStatusTransition
+	}
+
+	confirmed, err := s.repo.ConfirmPayment(ctx, storeID, openOrder.ID, proofURL)
+	if err != nil {
+		return nil, err
+	}
+
+	s.notifySaleConfirmed(ctx, confirmed)
+	return confirmed, nil
+}
+
 // RecalculateOrderTotal updates an order's delivery cost and total.
 func (s *service) RecalculateOrderTotal(ctx context.Context, storeID, orderID int64, deliveryCost decimal.Decimal) error {
 	order, err := s.repo.GetByID(ctx, storeID, orderID)
@@ -136,6 +202,59 @@ func (s *service) RecalculateOrderTotal(ctx context.Context, storeID, orderID in
 	}
 	if order == nil {
 		return fmt.Errorf("order not found")
+	}
+
+	order.DeliveryCost = deliveryCost
+	order.Total = order.Subtotal.Add(deliveryCost)
+
+	return s.repo.Update(ctx, order)
+}
+
+// ApplyOrderShipping updates an order's delivery zone, shipping address, delivery cost, and total.
+func (s *service) ApplyOrderShipping(
+	ctx context.Context,
+	storeID, orderID int64,
+	zoneID *int64,
+	deliveryCost decimal.Decimal,
+	shippingAddress *string,
+) error {
+	order, err := s.repo.GetByID(ctx, storeID, orderID)
+	if err != nil {
+		return err
+	}
+	if order == nil {
+		return fmt.Errorf("order not found")
+	}
+
+	var explicitAddress string
+	if shippingAddress != nil {
+		explicitAddress = strings.TrimSpace(*shippingAddress)
+	}
+
+	if zoneID == nil {
+		order.DeliveryZoneID = nil
+		if explicitAddress != "" {
+			order.ShippingAddress = &explicitAddress
+		} else {
+			pickup := pickupShippingAddress
+			order.ShippingAddress = &pickup
+		}
+	} else {
+		zid := *zoneID
+		order.DeliveryZoneID = &zid
+		switch {
+		case explicitAddress != "":
+			order.ShippingAddress = &explicitAddress
+		case order.ShippingAddress == nil ||
+			strings.TrimSpace(*order.ShippingAddress) == "" ||
+			strings.EqualFold(strings.TrimSpace(*order.ShippingAddress), pickupShippingAddress):
+			if order.Customer != nil && order.Customer.Address != nil && strings.TrimSpace(*order.Customer.Address) != "" {
+				customerAddr := strings.TrimSpace(*order.Customer.Address)
+				order.ShippingAddress = &customerAddr
+			} else if order.ShippingAddress != nil && strings.EqualFold(strings.TrimSpace(*order.ShippingAddress), pickupShippingAddress) {
+				order.ShippingAddress = nil
+			}
+		}
 	}
 
 	order.DeliveryCost = deliveryCost
@@ -158,7 +277,29 @@ func (s *service) UpdateOrderStatus(ctx context.Context, storeID, orderID int64,
 		return ErrInvalidStatusTransition
 	}
 
+	if newStatus == domain.OrderStatusPaid && order.Status != domain.OrderStatusPaid {
+		confirmed, err := s.repo.ConfirmPayment(ctx, storeID, orderID, "")
+		if err != nil {
+			return err
+		}
+		s.notifySaleConfirmed(ctx, confirmed)
+		return nil
+	}
+
 	return s.repo.UpdateStatus(ctx, storeID, orderID, newStatus)
+}
+
+func (s *service) notifySaleConfirmed(ctx context.Context, order *domain.Order) {
+	if s.alertPublisher == nil || order == nil {
+		return
+	}
+	if err := s.alertPublisher.PublishSaleConfirmed(ctx, order); err != nil {
+		slog.Warn("Sale alert publisher returned error after payment confirmation",
+			"store_id", order.StoreID,
+			"order_id", order.ID,
+			"error", err,
+		)
+	}
 }
 
 func isValidTransition(current, next domain.OrderStatus) bool {
@@ -172,11 +313,11 @@ func isValidTransition(current, next domain.OrderStatus) bool {
 
 	switch current {
 	case domain.OrderStatusDraft:
-		return next == domain.OrderStatusPendingPayment || next == domain.OrderStatusCancelled
+		return next == domain.OrderStatusPendingPayment || next == domain.OrderStatusPaid || next == domain.OrderStatusCancelled
 	case domain.OrderStatusPendingPayment:
 		return next == domain.OrderStatusPaid || next == domain.OrderStatusCancelled
 	case domain.OrderStatusPaid:
-		return next == domain.OrderStatusProcessing || next == domain.OrderStatusCancelled
+		return next == domain.OrderStatusProcessing || next == domain.OrderStatusShipped || next == domain.OrderStatusCancelled
 	case domain.OrderStatusProcessing:
 		return next == domain.OrderStatusShipped || next == domain.OrderStatusCancelled
 	case domain.OrderStatusShipped:

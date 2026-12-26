@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
 	"kallpa-api/internal/inventory"
 	"kallpa-api/internal/sales"
@@ -102,5 +103,8 @@ func (m *concurrencyMockCustomerRepo) ListByStore(ctx context.Context, storeID i
 	return nil, nil
 }
 func (m *concurrencyMockCustomerRepo) GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error) {
+	return m.customer, nil
+}
+func (m *concurrencyMockCustomerRepo) UpdateProfile(ctx context.Context, storeID, customerID int64, update customers.ProfileUpdate) (*domain.Customer, error) {
 	return m.customer, nil
 }

@@ -33,7 +33,9 @@ func TestGetMetrics(t *testing.T) {
 
 		expectedRes := &dashboard.MetricsResponse{
 			TotalIncome:   decimal.NewFromFloat(150.50),
+			SalesToday:    decimal.NewFromFloat(80.25),
 			PendingOrders: 5,
+			LowStockCount: 3,
 		}
 
 		mockSvc.On("GetDashboardMetrics", mock.Anything, storeID).Return(expectedRes, nil)
@@ -46,7 +48,9 @@ func TestGetMetrics(t *testing.T) {
 		err = json.Unmarshal(rec.Body.Bytes(), &res)
 		assert.NoError(t, err)
 		assert.Equal(t, expectedRes.PendingOrders, res.PendingOrders)
+		assert.Equal(t, expectedRes.LowStockCount, res.LowStockCount)
 		assert.True(t, expectedRes.TotalIncome.Equal(res.TotalIncome))
+		assert.True(t, expectedRes.SalesToday.Equal(res.SalesToday))
 
 		mockSvc.AssertExpectations(t)
 	})

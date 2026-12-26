@@ -13,13 +13,15 @@ import (
 
 // AssignZoneRequest is the payload to assign shipping to an order.
 type AssignZoneRequest struct {
-	ZoneID int64 `json:"zone_id" validate:"required"`
+	ZoneID          int64   `json:"zone_id" validate:"required"`
+	ShippingAddress *string `json:"shipping_address,omitempty"`
 }
 
 // CreateZoneRequest is the payload for a new zone.
 type CreateZoneRequest struct {
-	Name  string  `json:"name" validate:"required"`
-	Price float64 `json:"price" validate:"required,min=0"`
+	Name          string  `json:"name" validate:"required"`
+	Price         float64 `json:"price" validate:"min=0"`
+	EstimatedTime *string `json:"estimated_time,omitempty"`
 }
 
 // ShippingHandler groups HTTP endpoints for shipping.
@@ -67,7 +69,7 @@ func (h *ShippingHandler) AssignZone(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
 	}
 
-	err = h.service.AssignZoneToOrder(c.Request().Context(), *claims.StoreID, orderID, req.ZoneID)
+	err = h.service.AssignZoneToOrderWithAddress(c.Request().Context(), *claims.StoreID, orderID, req.ZoneID, req.ShippingAddress)
 	if err != nil {
 		if errors.Is(err, ErrZoneNotFound) {
 			return c.JSON(http.StatusBadRequest, map[string]string{"message": err.Error()})
@@ -93,7 +95,13 @@ func (h *ShippingHandler) CreateZone(c *echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"message": "validation failed"})
 	}
 
-	zone, err := h.service.CreateZone(c.Request().Context(), *claims.StoreID, req.Name, decimal.NewFromFloat(req.Price))
+	zone, err := h.service.CreateZone(
+		c.Request().Context(),
+		*claims.StoreID,
+		req.Name,
+		decimal.NewFromFloat(req.Price),
+		req.EstimatedTime,
+	)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"message": "error creating delivery zone"})
 	}

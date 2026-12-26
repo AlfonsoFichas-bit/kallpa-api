@@ -104,7 +104,8 @@ func TestAssignZone(t *testing.T) {
 		mockSvc := new(MockShippingService)
 		h := shipping.NewShippingHandler(mockSvc)
 
-		reqBody := shipping.AssignZoneRequest{ZoneID: 2}
+		addr := "Calle 21 de Calacoto"
+		reqBody := shipping.AssignZoneRequest{ZoneID: 2, ShippingAddress: &addr}
 		jsonBody, _ := json.Marshal(reqBody)
 
 		req := httptest.NewRequest(http.MethodPost, "/orders/1/shipping", bytes.NewReader(jsonBody))
@@ -119,7 +120,16 @@ func TestAssignZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("AssignZoneToOrder", mock.Anything, storeID, int64(1), reqBody.ZoneID).Return(nil)
+		mockSvc.On(
+			"AssignZoneToOrderWithAddress",
+			mock.Anything,
+			storeID,
+			int64(1),
+			reqBody.ZoneID,
+			mock.MatchedBy(func(a *string) bool {
+				return a != nil && *a == addr
+			}),
+		).Return(nil)
 
 		err := h.AssignZone(c)
 		assert.NoError(t, err)
@@ -166,7 +176,7 @@ func TestAssignZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("AssignZoneToOrder", mock.Anything, storeID, int64(1), reqBody.ZoneID).Return(shipping.ErrZoneNotFound)
+		mockSvc.On("AssignZoneToOrderWithAddress", mock.Anything, storeID, int64(1), reqBody.ZoneID, (*string)(nil)).Return(shipping.ErrZoneNotFound)
 
 		err := h.AssignZone(c)
 		assert.NoError(t, err)
@@ -176,8 +186,6 @@ func TestAssignZone(t *testing.T) {
 	t.Run("Validation Failed", func(t *testing.T) {
 		mockSvc := new(MockShippingService)
 		h := shipping.NewShippingHandler(mockSvc)
-
-		// Actually let's just make it empty JSON which omits ZoneID.
 
 		req := httptest.NewRequest(http.MethodPost, "/orders/1/shipping", bytes.NewReader([]byte(`{}`)))
 		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -201,13 +209,15 @@ func TestCreateZone(t *testing.T) {
 	e := echo.New()
 	e.Validator = &ShippingCustomValidator{validator: validator.New()}
 
-	t.Run("Success", func(t *testing.T) {
+	t.Run("Success With EstimatedTime", func(t *testing.T) {
 		mockSvc := new(MockShippingService)
 		h := shipping.NewShippingHandler(mockSvc)
 
+		eta := "30-45 min"
 		reqBody := shipping.CreateZoneRequest{
-			Name:  "North",
-			Price: 15.0,
+			Name:          "North",
+			Price:         15.0,
+			EstimatedTime: &eta,
 		}
 		jsonBody, _ := json.Marshal(reqBody)
 
@@ -220,9 +230,51 @@ func TestCreateZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		expectedZone := &domain.DeliveryZone{ID: 1, Name: "North", Price: decimal.NewFromFloat(15.0)}
+		expectedZone := &domain.DeliveryZone{
+			ID:            1,
+			Name:          "North",
+			Price:         decimal.NewFromFloat(15.0),
+			EstimatedTime: &eta,
+		}
 
-		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(reqBody.Price)).Return(expectedZone, nil)
+		mockSvc.On(
+			"CreateZone",
+			mock.Anything,
+			storeID,
+			reqBody.Name,
+			decimal.NewFromFloat(reqBody.Price),
+			mock.MatchedBy(func(v *string) bool {
+				return v != nil && *v == eta
+			}),
+		).Return(expectedZone, nil)
+
+		err := h.CreateZone(c)
+		assert.NoError(t, err)
+		assert.Equal(t, http.StatusCreated, rec.Code)
+	})
+
+	t.Run("Success Free Delivery Zone Price Zero", func(t *testing.T) {
+		mockSvc := new(MockShippingService)
+		h := shipping.NewShippingHandler(mockSvc)
+
+		reqBody := shipping.CreateZoneRequest{
+			Name:  "Promo Envío Gratis",
+			Price: 0,
+		}
+		jsonBody, _ := json.Marshal(reqBody)
+
+		req := httptest.NewRequest(http.MethodPost, "/delivery-zones", bytes.NewReader(jsonBody))
+		req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+		rec := httptest.NewRecorder()
+		c := e.NewContext(req, rec)
+
+		storeID := int64(1)
+		claims := &auth.CustomClaims{StoreID: &storeID}
+		c.Set(auth.ContextKeyUser, claims)
+
+		expectedZone := &domain.DeliveryZone{ID: 2, Name: "Promo Envío Gratis", Price: decimal.NewFromInt(0)}
+
+		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(0), (*string)(nil)).Return(expectedZone, nil)
 
 		err := h.CreateZone(c)
 		assert.NoError(t, err)
@@ -272,7 +324,7 @@ func TestCreateZone(t *testing.T) {
 		claims := &auth.CustomClaims{StoreID: &storeID}
 		c.Set(auth.ContextKeyUser, claims)
 
-		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(reqBody.Price)).Return(nil, errors.New("db err"))
+		mockSvc.On("CreateZone", mock.Anything, storeID, reqBody.Name, decimal.NewFromFloat(reqBody.Price), (*string)(nil)).Return(nil, errors.New("db err"))
 
 		err := h.CreateZone(c)
 		assert.NoError(t, err)

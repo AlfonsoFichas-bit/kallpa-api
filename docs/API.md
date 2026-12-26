@@ -79,11 +79,14 @@ http://localhost:8080
 **Response 200:**
 ```json
 {
-  "reply": "Hi there!",
-  "intent": "greeting",
-  "requires_confirmation": false
+  "reply": "¡Claro! Aquí está tu pedido.\n\n✅ ¡Pedido #15 creado con éxito!\nTotal a Pagar: 150 Bs.",
+  "intent": "confirm_order",
+  "order_id": 15,
+  "requires_confirmation": false,
+  "qr_url": "https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=Kallpa"
 }
 ```
+*(Nota: `order_id` y `qr_url` se incluyen dinámicamente cuando el asistente crea/actualiza un pedido o solicita mostrar el QR de pago de la tienda).*
 **Errores:** 401 (sin store context), 400 (payload/validación), 500.
 
 ---
@@ -91,10 +94,14 @@ http://localhost:8080
 ## Customers (`/v1` protegido)
 
 ### `GET /v1/customers?status=lead`
+**Query params opcionales:**
+- `status` (también acepta el alias `filter_status` por compatibilidad con el panel Python): `lead` | `active` | `customer` (`customer` actúa como alias de `active`) | `all` (si se omite o es `all`, retorna todos los clientes de la tienda).
+
+**Ordenamiento y relaciones:** Ordenados por `ltv DESC, created_at DESC` (mejores compradores primero) e incluye `telegram_identity` precargado (con `username` y `language_code` sincronizados desde el webhook de Telegram).  
 **Response 200:** `[]Customer`
 
 ### `GET /v1/customers/:id`
-**Response 200:** `Customer`  
+**Response 200:** `Customer` (con `telegram_identity` precargado)  
 **Errores:** 400 (id inválido), 404 (not found), 500.
 
 ### `POST /v1/customers`
@@ -105,6 +112,19 @@ http://localhost:8080
 **Response 200:** `Customer`  
 **Errores:** 400 (payload/validación), 500.
 
+### `PATCH /v1/customers/:id`
+**Body (campos opcionales para actualización parcial):**
+```json
+{
+  "full_name": "Juan Pérez",
+  "phone": "77712345",
+  "email": "juan@example.com",
+  "address": "Av. Arce #2140, Sopocachi"
+}
+```
+**Response 200:** `Customer`  
+**Errores:** 400 (id inválido / JSON inválido / email inválido), 404 (not found), 500.
+
 ---
 
 ## Dashboard (`/v1` protegido)
@@ -112,16 +132,51 @@ http://localhost:8080
 ### `GET /v1/dashboard/metrics`
 **Response 200:**
 ```json
-{ "total_income": "300.00", "pending_orders": 3 }
+{
+  "total_income": "1250.00",
+  "sales_today": "300.00",
+  "pending_orders": 3,
+  "low_stock_count": 2
+}
 ```
+*(Donde `sales_today` suma órdenes confirmadas con `created_at >= inicio del día UTC` y `low_stock_count` cuenta variantes de productos activos de la tienda con `stock_quantity < 5`).*  
 **Errores:** 401, 500.
 
 ---
 
 ## Inventory (`/v1` protegido)
 
-### `GET /v1/products?search=shoe`
-**Response 200:** `[]Product`
+### `GET /v1/products?search=shoe&status=active`
+**Query params opcionales:**
+- `search`: texto de búsqueda parcial (insensible a mayúsculas y tildes) sobre `name`, `description` y `category`.
+- `status`: `active` (default) | `inactive` | `all` (para paneles de administración).
+
+**Response 200:** `[]Product`  
+**Errores:** 400 (`status` inválido), 401, 500.
+
+### `POST /v1/products`
+**Body:**
+```json
+{
+  "name": "Chompa Alpaca Premium",
+  "description": "Tejido artesanal boliviano",
+  "base_price": 220.0,
+  "category": "Abrigos",
+  "status": "active",
+  "image_url": "https://cdn.kallpa.bo/products/chompa.jpg",
+  "variants": [
+    {
+      "sku": "CHOM-ALP-M",
+      "size": "M",
+      "color": "Gris",
+      "additional_price": 10.0,
+      "stock_quantity": 8
+    }
+  ]
+}
+```
+**Response 201:** `Product` (con `variants` creadas y precargadas)  
+**Errores:** 400 (validación / `status` inválido / stock negativo), 401, 500.
 
 ### `GET /v1/products/:id`
 **Response 200:** `Product`  
@@ -137,6 +192,15 @@ http://localhost:8080
 { "message": "stock updated successfully" }
 ```
 **Errores:** 400, 409 (stock insuficiente), 500.
+
+### `PATCH /v1/variants/:id/stock`
+Fija el conteo exacto de inventario de una variante perteneciente a la tienda (`>= 0`, incluyendo `0` para marcar agotado).  
+**Body:**
+```json
+{ "stock_quantity": 0 }
+```
+**Response 200:** `ProductVariant`  
+**Errores:** 400 (id inválido / cantidad negativa o ausente), 404 (variante no existe o pertenece a otra tienda), 500.
 
 ### `GET /v1/variants/low-stock?threshold=5`
 **Response 200:** `[]ProductVariant`  
@@ -168,6 +232,10 @@ http://localhost:8080
 ## Sales (`/v1` protegido)
 
 ### `GET /v1/orders?status=paid`
+**Query params opcionales:**
+- `status`: estado de `OrderStatus` o `all` (si se omite o es `all`, retorna todos los pedidos de la tienda).
+
+**Relaciones:** Incluye `items` y `customer` (con `customer.telegram_identity`) precargados para evitar consultas $N+1$.  
 **Response 200:** `[]Order`
 
 ### `POST /v1/orders`
@@ -197,6 +265,7 @@ http://localhost:8080
 ```json
 { "message": "status updated successfully" }
 ```
+**Efectos secundarios al pasar a `paid`:** Incrementa atómicamente `Customer.ltv`, promueve `Customer.status` a `active`, emite una notificación `sale` en base de datos y envía alerta por Telegram a `Store.owner_telegram_id` si está configurado.  
 **Errores:** 400 (id inválido / transición inválida), 500.
 
 ---
@@ -204,13 +273,18 @@ http://localhost:8080
 ## Shipping (`/v1` protegido)
 
 ### `GET /v1/delivery-zones`
+Incluye siempre la zona virtual de recojo (`id: -1`, `name: "Recojo en tienda"`, `price: "0"`, `estimated_time: "Inmediato"`).  
 **Response 200:** `[]DeliveryZone`
 
 ### `POST /v1/orders/:id/shipping`
 **Body:**
 ```json
-{ "zone_id": 1 }
+{
+  "zone_id": 1,
+  "shipping_address": "Av. Arce #2140, Sopocachi"
+}
 ```
+*(El campo `shipping_address` es opcional. Si `zone_id` es `-1`, persiste `delivery_zone_id: null` y `shipping_address: "Recojo en Tienda"` salvo que se envíe una dirección explícita; si es una zona activa, persiste `delivery_zone_id`, recalcula `delivery_cost` y `total`, y toma `customer.address` como fallback si el pedido no tenía dirección).*  
 **Response 200:**
 ```json
 { "message": "shipping assigned successfully" }
@@ -220,8 +294,13 @@ http://localhost:8080
 ### `POST /v1/delivery-zones`
 **Body:**
 ```json
-{ "name": "Zona Centro", "price": 15.0 }
+{
+  "name": "Zona Centro",
+  "price": 15.0,
+  "estimated_time": "30-45 min"
+}
 ```
+*(`price >= 0`; `estimated_time` es opcional).*  
 **Response 201:** `DeliveryZone`  
 **Errores:** 400, 500.
 
@@ -240,12 +319,37 @@ http://localhost:8080
 **Response 200:** `Store`  
 **Errores:** 400 (id inválido), 403 (forbidden), 404, 500.
 
+### `PATCH /v1/stores/:id`
+Actualización parcial de configuración de tienda (permitido únicamente para `superadmin` o el `store_owner` de esa tienda).  
+**Body (todos los campos son opcionales):**
+```json
+{
+  "name": "Kallpa Boutique",
+  "bot_token": "123456:ABC-DEF",
+  "currency": "BOB",
+  "qr_image_url": "https://cdn.kallpa.bo/qr/store-1.png",
+  "owner_telegram_id": 999111,
+  "settings": {
+    "system_prompt": "Personalización opcional del asistente"
+  },
+  "is_active": true
+}
+```
+**Response 200:** `Store`  
+**Errores:** 400 (id inválido / `currency` distinto de 3 letras), 403 (rol insuficiente o tienda ajena), 404, 500.
+
 ---
 
 ## Telegram Webhook (público)
 
 ### `POST /v1/webhook/telegram/:token`
 **Body:** Telegram Update (JSON)  
+**Comportamiento soportado:**
+- `/start`: Saludo inicial del asistente.
+- `/reset`: Desactiva todas las sesiones activas del cliente (`DeactivateActiveSessions`) e informa si existía sesión activa.
+- Mensajes de texto: Orquesta `chat.Service.ProcessMessage`, envía la respuesta con formato Markdown (con fallback automático a texto plano si Telegram responde `400`) y, si existe `qr_url`, envía la imagen mediante `sendPhoto` (con fallback a enlace de texto).
+- Fotos (comprobantes de pago): Resuelve `getFile`, confirma atómicamente el pedido abierto más reciente del cliente (`pending_payment` o `draft` -> `paid`), persiste `payment_proof_url`, actualiza `Customer.ltv` y `Customer.status = "active"`, registra notificación `sale` y alerta por Telegram al dueño (`owner_telegram_id`).
+
 **Response 200:**
 ```json
 { "message": "ok" }
@@ -410,9 +514,9 @@ http://localhost:8080
 - `returned`
 
 ### Transiciones válidas
-- `draft` → `pending_payment`, `cancelled`
+- `draft` → `pending_payment`, `paid`, `cancelled`
 - `pending_payment` → `paid`, `cancelled`
-- `paid` → `processing`, `cancelled`
+- `paid` → `processing`, `shipped`, `cancelled`
 - `processing` → `shipped`, `cancelled`
 - `shipped` → `delivered`, `returned`
 - Estados terminales: `delivered`, `cancelled`, `returned` (sin transiciones)
@@ -444,6 +548,7 @@ http://localhost:8080
 - `unknown`
 - `add_to_cart`
 - `confirm_order`
+- `assign_shipping`
 - `order_failed`
 
 ---
@@ -452,7 +557,8 @@ http://localhost:8080
 
 Configuración actual del servidor:
 - `AllowOrigins`: `*`
-- `AllowMethods`: `GET`, `PUT`, `POST`, `DELETE`
+- `AllowMethods`: `GET`, `PUT`, `POST`, `PATCH`, `DELETE`, `OPTIONS`
+- `AllowHeaders`: `Origin`, `Content-Type`, `Accept`, `Authorization`, `Idempotency-Key`
 
 ## Timeouts del servidor
 
@@ -522,4 +628,3 @@ Todas las respuestas incluyen headers de rate limiting:
 - Todos los endpoints protegidos requieren `Authorization: Bearer <access_token>` y store context.
 - Errores estándar: `{ "message": "..." }`.
 - `Idempotency-Key` header soportado en creación de órdenes.
-```<|end|><|start|>write to=assistant<|channel|>analysis<|message|>Wrote file successfully: C:\Users\alfon\TGZ\kallpa-api\docs\API.md

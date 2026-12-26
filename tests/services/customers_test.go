@@ -169,6 +169,46 @@ func TestCustomerService_GetCustomer(t *testing.T) {
 	})
 }
 
+func TestCustomerService_UpdateProfile(t *testing.T) {
+	mockRepo := new(MockCustomerRepository)
+	svc := customers.NewService(mockRepo)
+
+	t.Run("Success", func(t *testing.T) {
+		update := customers.ProfileUpdate{
+			FullName: ptrString("Ana Gomez"),
+			Phone:    ptrString("70011223"),
+		}
+		updated := &domain.Customer{
+			ID:       5,
+			StoreID:  1,
+			FullName: ptrString("Ana Gomez"),
+			Phone:    ptrString("70011223"),
+		}
+
+		mockRepo.On("UpdateProfile", mock.Anything, int64(1), int64(5), update).Return(updated, nil).Once()
+
+		res, err := svc.UpdateProfile(context.Background(), 1, 5, update)
+		assert.NoError(t, err)
+		assert.NotNil(t, res)
+		assert.Equal(t, "Ana Gomez", *res.FullName)
+		assert.Equal(t, "70011223", *res.Phone)
+
+		mockRepo.AssertExpectations(t)
+	})
+
+	t.Run("Repository Error", func(t *testing.T) {
+		update := customers.ProfileUpdate{Address: ptrString("Zona Sur")}
+		mockRepo.On("UpdateProfile", mock.Anything, int64(1), int64(5), update).Return(nil, errors.New("db error")).Once()
+
+		res, err := svc.UpdateProfile(context.Background(), 1, 5, update)
+		assert.Error(t, err)
+		assert.Nil(t, res)
+		assert.Contains(t, err.Error(), "db error")
+
+		mockRepo.AssertExpectations(t)
+	})
+}
+
 // Helper function to create int64 pointer
 func ptrInt64(i int64) *int64 {
 	return &i

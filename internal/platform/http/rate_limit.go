@@ -117,7 +117,7 @@ func RateLimiterMiddleware(config RateLimiterConfig) echo.MiddlewareFunc {
 
 			// Set rate limit headers
 			res.Header().Set("X-RateLimit-Limit", strconv.Itoa(config.Requests))
-			res.Header().Set("X-RateLimit-Remaining", strconv.Itoa(max(0, remaining)))
+			res.Header().Set("X-RateLimit-Remaining", strconv.Itoa(maxInt(0, remaining)))
 			res.Header().Set("X-RateLimit-Reset", strconv.FormatInt(resetTime, 10))
 
 			// Check if limit exceeded
@@ -183,7 +183,7 @@ func findColon(s string) int {
 	return -1
 }
 
-func max(a, b int) int {
+func maxInt(a, b int) int {
 	if a > b {
 		return a
 	}

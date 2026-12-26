@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-playground/validator/v10"
@@ -46,7 +47,21 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 
 	corsConfig := middleware.CORSConfig{
 		AllowOrigins: []string{"*"},
-		AllowMethods: []string{http.MethodGet, http.MethodPut, http.MethodPost, http.MethodDelete},
+		AllowMethods: []string{
+			http.MethodGet,
+			http.MethodPut,
+			http.MethodPost,
+			http.MethodPatch,
+			http.MethodDelete,
+			http.MethodOptions,
+		},
+		AllowHeaders: []string{
+			"Origin",
+			"Content-Type",
+			"Accept",
+			"Authorization",
+			"Idempotency-Key",
+		},
 	}
 	e.Use(middleware.CORSWithConfig(corsConfig))
 
@@ -102,9 +117,38 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	customerHandler := customers.NewCustomerHandler(customerService)
 	customers.RegisterHandlers(protected, customerHandler)
 
+	// Stores module
+	storeRepo := stores.NewRepository(db)
+	storeService := stores.NewService(storeRepo)
+	storeHandler := stores.NewHandler(storeService)
+	stores.RegisterHandlers(protected, storeHandler)
+
+	// Notifications module
+	notificationRepo := notifications.NewRepository(db)
+	notificationService := notifications.NewService(notificationRepo)
+	notificationHandler := notifications.NewHandler(notificationService)
+	notifications.RegisterHandlers(protected, notificationHandler)
+
+	// Telegram client & sale alert publisher
+	telegramClient := telegram.NewClient()
+	if trimmedTelegramURL := strings.TrimRight(strings.TrimSpace(cfg.TelegramBaseURL), "/"); trimmedTelegramURL != "" {
+		telegramClient = telegram.NewClientWithBaseURL(trimmedTelegramURL)
+	}
+	saleAlertDispatcher := notifications.NewSaleAlertDispatcher(
+		notificationService,
+		storeService,
+		customerService,
+		telegramClient,
+	)
+
 	// Sales module
 	salesRepo := sales.NewOrderRepository(db)
-	salesService := sales.NewService(salesRepo, inventoryRepo, customerRepo)
+	salesService := sales.NewService(
+		salesRepo,
+		inventoryRepo,
+		customerRepo,
+		sales.WithSaleAlertPublisher(saleAlertDispatcher),
+	)
 	salesHandler := sales.NewSalesHandler(salesService)
 	sales.RegisterHandlers(protected, salesHandler)
 
@@ -115,23 +159,25 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	shipping.RegisterHandlers(protected, shippingHandler)
 
 	// AI and Chat Module
-	aiProvider := ai.NewDummyProvider()
+	aiProvider := ai.NewProvider(ai.ProviderConfig{
+		ProviderName: cfg.AIProvider,
+		APIKey:       cfg.AIAPIKey,
+		BaseURL:      cfg.AIBaseURL,
+		Model:        cfg.AIModel,
+		Timeout:      cfg.AITimeout,
+	})
 	chatRepo := chat.NewRepository(db)
-	chatService := chat.NewService(chatRepo, customerService, aiProvider, salesService)
+	chatService := chat.NewService(
+		chatRepo,
+		customerService,
+		aiProvider,
+		salesService,
+		chat.WithInventoryService(inventoryService),
+		chat.WithShippingService(shippingService),
+		chat.WithStoreService(storeService),
+	)
 	chatHandler := chat.NewHandler(chatService)
 	chat.RegisterHandlers(protected, chatHandler)
-
-	// Notifications module
-	notificationRepo := notifications.NewRepository(db)
-	notificationService := notifications.NewService(notificationRepo)
-	notificationHandler := notifications.NewHandler(notificationService)
-	notifications.RegisterHandlers(protected, notificationHandler)
-
-	// Stores module
-	storeRepo := stores.NewRepository(db)
-	storeService := stores.NewService(storeRepo)
-	storeHandler := stores.NewHandler(storeService)
-	stores.RegisterHandlers(protected, storeHandler)
 
 	// Dashboard module
 	dashboardRepo := dashboard.NewRepository(db)
@@ -140,7 +186,6 @@ func NewRouter(db *gorm.DB, cfg *config.Config) *echo.Echo {
 	dashboard.RegisterHandlers(protected, dashboardHandler)
 
 	// Public Webhook endpoints
-	telegramClient := telegram.NewClient()
 	telegramService := telegram.NewService(telegramClient, storeService, chatService, salesService, chatRepo, customerService)
 	telegramHandler := telegram.NewHandler(telegramService)
 	telegram.RegisterHandlers(v1, telegramHandler)

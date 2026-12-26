@@ -19,11 +19,12 @@ func NewRepository(db *gorm.DB) *PGRepository {
 	return &PGRepository{db: db}
 }
 
-// GetActiveSession retrieves an active chat session for a customer.
+// GetActiveSession retrieves the most recent active chat session for a customer in a store.
 func (r *PGRepository) GetActiveSession(ctx context.Context, storeID, customerID int64) (*domain.ChatSession, error) {
 	var session domain.ChatSession
 	err := r.db.WithContext(ctx).
 		Where("store_id = ? AND customer_id = ? AND is_active = ?", storeID, customerID, true).
+		Order("last_interaction_at DESC, id DESC").
 		First(&session).Error
 
 	if err != nil {
@@ -40,7 +41,39 @@ func (r *PGRepository) UpsertSession(ctx context.Context, session *domain.ChatSe
 	return r.db.WithContext(ctx).Save(session).Error
 }
 
+// DeactivateActiveSessions marks all active sessions for a store customer as inactive in a single query.
+func (r *PGRepository) DeactivateActiveSessions(ctx context.Context, storeID, customerID int64) error {
+	return r.db.WithContext(ctx).
+		Model(&domain.ChatSession{}).
+		Where("store_id = ? AND customer_id = ? AND is_active = ?", storeID, customerID, true).
+		Update("is_active", false).Error
+}
+
 // CreateLog saves an AI log entry.
 func (r *PGRepository) CreateLog(ctx context.Context, log *domain.AiLog) error {
 	return r.db.WithContext(ctx).Create(log).Error
+}
+
+// ListRecentLogs fetches the last N AI interaction logs for a chat session ordered chronologically (oldest to newest).
+func (r *PGRepository) ListRecentLogs(ctx context.Context, sessionID int64, limit int) ([]domain.AiLog, error) {
+	if limit <= 0 {
+		limit = DefaultHistoryLimit
+	}
+
+	var logs []domain.AiLog
+	err := r.db.WithContext(ctx).
+		Where("chat_session_id = ?", sessionID).
+		Order("created_at DESC, id DESC").
+		Limit(limit).
+		Find(&logs).Error
+	if err != nil {
+		return nil, err
+	}
+
+	// Reverse in-place so the slice is chronological (oldest -> newest) for LLM message history.
+	for i, j := 0, len(logs)-1; i < j; i, j = i+1, j-1 {
+		logs[i], logs[j] = logs[j], logs[i]
+	}
+
+	return logs, nil
 }

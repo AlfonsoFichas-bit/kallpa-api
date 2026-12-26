@@ -2,17 +2,23 @@ package services_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"gorm.io/datatypes"
 
 	"kallpa-api/internal/ai"
 	"kallpa-api/internal/chat"
+	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
 	"kallpa-api/internal/inventory"
+	"kallpa-api/internal/shipping"
 )
 
 func TestChatService_ProcessMessage(t *testing.T) {
@@ -23,6 +29,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 			StoreID:    1,
 			TelegramID: ptrInt64(telegramID),
 			FullName:   ptrString(name),
+			Status:     "lead",
 		}
 	}
 
@@ -38,6 +45,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 	createAIResult := func(reply, intent string) *ai.ProcessResult {
 		return &ai.ProcessResult{
 			Reply:        reply,
+			RawResponse:  reply,
 			Intent:       intent,
 			InputTokens:  10,
 			OutputTokens: 20,
@@ -71,7 +79,10 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Hello", mock.Anything).Return(aiResult, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.MatchedBy(func(in *ai.PromptInput) bool {
+			return in.StoreID == 1 && in.UserMessage == "Hello" && in.CustomerID == 1
+		})).Return(aiResult, nil).Once()
 		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
 			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "unknown"
 		})).Return(nil).Once()
@@ -113,7 +124,10 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Quiero 2 bolsas de quinua", mock.Anything).Return(aiResult, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.MatchedBy(func(in *ai.PromptInput) bool {
+			return in.StoreID == 1 && in.UserMessage == "Quiero 2 bolsas de quinua"
+		})).Return(aiResult, nil).Once()
 		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
 			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "add_to_cart"
 		})).Return(nil).Once()
@@ -141,7 +155,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockSalesSvc.AssertExpectations(t)
 	})
 
-	t.Run("Intent Confirm Order - Success", func(t *testing.T) {
+	t.Run("Intent Confirm Order Legacy Fallback - Success", func(t *testing.T) {
 		mockRepo := new(MockChatRepository)
 		mockCustomerSvc := new(MockCustomerService)
 		mockAIProvider := new(MockAIProvider)
@@ -156,13 +170,14 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Si", mock.Anything).Return(aiResult, nil).Once()
-		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
-			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "confirm_order"
-		})).Return(nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockSalesSvc.On("CreateOrder", mock.Anything, int64(1), mock.MatchedBy(func(o *domain.Order) bool {
 			return o.CustomerID == 1 && len(o.Items) == 1 && o.Items[0].Quantity == 1
 		})).Return(createdOrder, nil).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
+			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "confirm_order"
+		})).Return(nil).Once()
 		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
 
 		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
@@ -188,7 +203,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockSalesSvc.AssertExpectations(t)
 	})
 
-	t.Run("Intent Confirm Order - ErrInsufficientStock", func(t *testing.T) {
+	t.Run("Intent Confirm Order Legacy Fallback - ErrInsufficientStock", func(t *testing.T) {
 		mockRepo := new(MockChatRepository)
 		mockCustomerSvc := new(MockCustomerService)
 		mockAIProvider := new(MockAIProvider)
@@ -202,11 +217,12 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Si", mock.Anything).Return(aiResult, nil).Once()
-		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
-			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "confirm_order"
-		})).Return(nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockSalesSvc.On("CreateOrder", mock.Anything, int64(1), mock.AnythingOfType("*domain.Order")).Return(nil, inventory.ErrInsufficientStock).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
+			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "order_failed"
+		})).Return(nil).Once()
 		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
 
 		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
@@ -217,7 +233,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 			Message:        "Si",
 		})
 
-		assert.NoError(t, err) // Chat service doesn't return error for stock issues, just changes intent
+		assert.NoError(t, err)
 		assert.NotNil(t, res)
 		assert.Equal(t, "Lo siento, no hay suficiente stock disponible para tu pedido.", res.Reply)
 		assert.Equal(t, "order_failed", res.Intent)
@@ -230,7 +246,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockSalesSvc.AssertExpectations(t)
 	})
 
-	t.Run("Intent Confirm Order - Generic Sales Error", func(t *testing.T) {
+	t.Run("Intent Confirm Order Legacy Fallback - Generic Sales Error", func(t *testing.T) {
 		mockRepo := new(MockChatRepository)
 		mockCustomerSvc := new(MockCustomerService)
 		mockAIProvider := new(MockAIProvider)
@@ -244,11 +260,12 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Si", mock.Anything).Return(aiResult, nil).Once()
-		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
-			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "confirm_order"
-		})).Return(nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockSalesSvc.On("CreateOrder", mock.Anything, int64(1), mock.AnythingOfType("*domain.Order")).Return(nil, errors.New("database error")).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
+			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "order_failed"
+		})).Return(nil).Once()
 		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
 
 		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
@@ -270,6 +287,366 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockRepo.AssertExpectations(t)
 		mockAIProvider.AssertExpectations(t)
 		mockSalesSvc.AssertExpectations(t)
+	})
+
+	t.Run("Fase 3 Full Orchestration: History + Catalog/Zones + <memoria> + <crear_pedido> + Store QR", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockCatalog := new(MockCatalogSearcher)
+		mockZones := new(MockZoneCoordinator)
+		mockStoreSvc := new(MockStoreService)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithInventoryService(mockCatalog),
+			chat.WithShippingService(mockZones),
+			chat.WithStoreService(mockStoreSvc),
+		)
+
+		customer := createCustomer(7, 888999, "Almir")
+		session := &domain.ChatSession{
+			ID:          42,
+			StoreID:     1,
+			CustomerID:  7,
+			ContextData: datatypes.JSON(`{"origen":"telegram"}`),
+			IsActive:    true,
+		}
+
+		storeQR := "https://cdn.kallpa.bo/qr-tienda-1.png"
+		store := &domain.Store{
+			ID:         1,
+			Name:       "Kallpa Boutique Sur",
+			Currency:   "BOB",
+			QRImageURL: &storeQR,
+			Settings:   datatypes.JSON(`{"system_prompt":"Eres el vendedor oficial de Kallpa Sur."}`),
+		}
+
+		products := []domain.Product{
+			{
+				ID:        10,
+				StoreID:   1,
+				Name:      "Jean Clásico Stonewash",
+				BasePrice: decimal.NewFromInt(150),
+				Variants: []domain.ProductVariant{
+					{ID: 101, SKU: ptrString("JEAN-AZ-38"), Size: ptrString("38"), Color: ptrString("Azul Clásico"), StockQuantity: 5},
+				},
+			},
+		}
+		zones := []domain.DeliveryZone{
+			{ID: -1, StoreID: 1, Name: "Recojo en tienda", Price: decimal.Zero, IsActive: true},
+			{ID: 1, StoreID: 1, Name: "Sopocachi", Price: decimal.NewFromInt(10), EstimatedTime: ptrString("30 min"), IsActive: true},
+		}
+		pastLogs := []domain.AiLog{
+			{
+				UserMessage: ptrString("¿Tienes jeans?"),
+				AiResponse:  ptrString("Sí, tenemos Jean Clásico Stonewash a 150 Bs."),
+			},
+		}
+
+		rawLLM := `¡Perfecto Almir! Ya registré tu pedido. <memoria>{"full_name":"Almir Villca","phone":77712345,"address":"Sopocachi","talla_preferida":"38"}</memoria><crear_pedido>[{"sku":"JEAN-FAKE-99","product_name":"Jean Clásico Stonewash","color":"Azul","size":"38","cantidad":2}]</crear_pedido>`
+		aiResult := &ai.ProcessResult{
+			Reply:       "¡Perfecto Almir! Ya registré tu pedido.",
+			RawResponse: rawLLM,
+			Intent:      "confirm_order",
+			MemoryUpdates: map[string]any{
+				"full_name":       "Almir Villca",
+				"phone":           float64(77712345),
+				"address":         "Sopocachi",
+				"talla_preferida": "38",
+			},
+			OrderItems: []ai.RequestedOrderItem{
+				{
+					SKU:         "JEAN-FAKE-99",
+					ProductName: "Jean Clásico Stonewash",
+					Color:       "Azul",
+					Size:        "38",
+					Quantity:    2,
+				},
+			},
+			InputTokens:  120,
+			OutputTokens: 65,
+			ModelUsed:    "deepseek-chat",
+		}
+
+		resolvedVariant := &domain.ProductVariant{
+			ID:      101,
+			SKU:     ptrString("JEAN-AZ-38"),
+			Size:    ptrString("38"),
+			Color:   ptrString("Azul Clásico"),
+			Product: &products[0],
+		}
+		createdOrder := &domain.Order{
+			ID:         55,
+			StoreID:    1,
+			CustomerID: 7,
+			Status:     domain.OrderStatusPendingPayment,
+			Subtotal:   decimal.NewFromInt(300),
+			Total:      decimal.NewFromInt(300),
+		}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(888999), "Almir").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(7)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(42), chat.DefaultHistoryLimit).Return(pastLogs, nil).Once()
+		mockStoreSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(store, nil).Once()
+		mockCatalog.On("SearchProductsForAssistant", mock.Anything, int64(1), "Me llamo Almir Villca, mi cel es 77712345, dame 2 jeans azules talla 38").Return(products, nil).Once()
+		mockZones.On("ListStoreZones", mock.Anything, int64(1)).Return(zones, nil).Once()
+
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.MatchedBy(func(in *ai.PromptInput) bool {
+			return in.StoreName == "Kallpa Boutique Sur" &&
+				in.Currency == "BOB" &&
+				in.CustomSystemPrompt == "Eres el vendedor oficial de Kallpa Sur." &&
+				len(in.History) == 2 &&
+				in.History[0].Content == "¿Tienes jeans?" &&
+				strings.Contains(in.ProductCatalogContext, "[CÓDIGO: JEAN-AZ-38]") &&
+				strings.Contains(in.DeliveryZonesContext, "ID: 1 | Zona: Sopocachi")
+		})).Return(aiResult, nil).Once()
+
+		mockCustomerSvc.On("UpdateProfile", mock.Anything, int64(1), int64(7), mock.MatchedBy(func(u customers.ProfileUpdate) bool {
+			return u.FullName != nil && *u.FullName == "Almir Villca" &&
+				u.Phone != nil && *u.Phone == "77712345" &&
+				u.Address != nil && *u.Address == "Sopocachi" &&
+				u.Email == nil
+		})).Return(customer, nil).Once()
+
+		mockCatalog.On("ResolveVariantForOrder", mock.Anything, int64(1), inventory.VariantMatchParams{
+			SKU:         "JEAN-FAKE-99",
+			ProductName: "Jean Clásico Stonewash",
+			Color:       "Azul",
+			Size:        "38",
+		}).Return(resolvedVariant, nil).Once()
+
+		mockSalesSvc.On("CreateOrder", mock.Anything, int64(1), mock.MatchedBy(func(o *domain.Order) bool {
+			return o.CustomerID == 7 &&
+				o.Status == domain.OrderStatusPendingPayment &&
+				len(o.Items) == 1 &&
+				o.Items[0].ProductVariantID != nil &&
+				*o.Items[0].ProductVariantID == 101 &&
+				o.Items[0].Quantity == 2
+		})).Return(createdOrder, nil).Once()
+
+		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
+			var ctxMap map[string]any
+			_ = json.Unmarshal(s.ContextData, &ctxMap)
+			return s.CurrentFlow != nil && *s.CurrentFlow == "GENERAL" &&
+				s.CurrentStep != nil && *s.CurrentStep == "confirm_order" &&
+				ctxMap["origen"] == "telegram" &&
+				ctxMap["talla_preferida"] == "38"
+		})).Return(nil).Once()
+
+		mockRepo.On("CreateLog", mock.Anything, mock.MatchedBy(func(l *domain.AiLog) bool {
+			return l.AiResponse != nil && *l.AiResponse == rawLLM &&
+				l.ModelUsed != nil && *l.ModelUsed == "deepseek-chat"
+		})).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat-7",
+			TelegramUserID: 888999,
+			UserName:       "Almir",
+			Message:        "Me llamo Almir Villca, mi cel es 77712345, dame 2 jeans azules talla 38",
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.Equal(t, "confirm_order", res.Intent)
+		require.NotNil(t, res.OrderID)
+		assert.Equal(t, int64(55), *res.OrderID)
+		require.NotNil(t, res.QRURL)
+		assert.Equal(t, storeQR, *res.QRURL)
+		assert.Contains(t, res.Reply, "✅ ¡Pedido #55 creado con éxito!")
+		assert.Contains(t, res.Reply, "Total a Pagar: 300 Bs.")
+
+		mockRepo.AssertExpectations(t)
+		mockCustomerSvc.AssertExpectations(t)
+		mockAIProvider.AssertExpectations(t)
+		mockSalesSvc.AssertExpectations(t)
+		mockCatalog.AssertExpectations(t)
+		mockZones.AssertExpectations(t)
+		mockStoreSvc.AssertExpectations(t)
+	})
+
+	t.Run("Fase 3 <crear_pedido> Unresolved Variant Appends Warning Without HTTP 500", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockCatalog := new(MockCatalogSearcher)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithInventoryService(mockCatalog),
+		)
+
+		customer := createCustomer(1, 12345, "John Doe")
+		session := createSession(1, 1, 1)
+		aiResult := &ai.ProcessResult{
+			Reply:  "Te preparo tu pedido.",
+			Intent: "confirm_order",
+			OrderItems: []ai.RequestedOrderItem{
+				{SKU: "NO-EXISTE", ProductName: "Zapatos Voladores", Quantity: 1},
+			},
+			ModelUsed: "deepseek-chat",
+		}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockCatalog.On("SearchProductsForAssistant", mock.Anything, int64(1), "Quiero zapatos voladores").Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
+		mockCatalog.On("ResolveVariantForOrder", mock.Anything, int64(1), inventory.VariantMatchParams{
+			SKU:         "NO-EXISTE",
+			ProductName: "Zapatos Voladores",
+		}).Return(nil, nil).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
+			return s.CurrentStep != nil && *s.CurrentStep == "order_failed"
+		})).Return(nil).Once()
+		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat123",
+			TelegramUserID: 12345,
+			UserName:       "John Doe",
+			Message:        "Quiero zapatos voladores",
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "order_failed", res.Intent)
+		assert.Nil(t, res.OrderID)
+		assert.Contains(t, res.Reply, "⚠️ No pudimos procesar tu pedido")
+		mockSalesSvc.AssertNotCalled(t, "CreateOrder", mock.Anything, mock.Anything, mock.Anything)
+	})
+
+	t.Run("Fase 3 <asignar_zona> Updates Latest Open PendingPayment Order", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockZones := new(MockZoneCoordinator)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithShippingService(mockZones),
+		)
+
+		customer := createCustomer(1, 12345, "John Doe")
+		session := createSession(1, 1, 1)
+		zoneID := int64(2)
+		aiResult := &ai.ProcessResult{
+			Reply:        "Perfecto, envío a Zona Sur.",
+			Intent:       "assign_shipping",
+			AssignZoneID: &zoneID,
+			ModelUsed:    "deepseek-chat",
+		}
+
+		openOrder := &domain.Order{
+			ID:         77,
+			StoreID:    1,
+			CustomerID: 1,
+			Status:     domain.OrderStatusPendingPayment,
+			Subtotal:   decimal.NewFromInt(150),
+			Total:      decimal.NewFromInt(150),
+		}
+		updatedOrder := &domain.Order{
+			ID:           77,
+			StoreID:      1,
+			CustomerID:   1,
+			Status:       domain.OrderStatusPendingPayment,
+			Subtotal:     decimal.NewFromInt(150),
+			DeliveryCost: decimal.NewFromInt(15),
+			Total:        decimal.NewFromInt(165),
+		}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockZones.On("ListStoreZones", mock.Anything, int64(1)).Return([]domain.DeliveryZone{
+			{ID: 2, StoreID: 1, Name: "Zona Sur", Price: decimal.NewFromInt(15), IsActive: true},
+		}, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
+
+		mockSalesSvc.On("GetLatestOpenOrderByCustomer", mock.Anything, int64(1), int64(1)).Return(openOrder, nil).Once()
+		mockZones.On("AssignZoneToOrder", mock.Anything, int64(1), int64(77), int64(2)).Return(nil).Once()
+		mockSalesSvc.On("GetOrder", mock.Anything, int64(1), int64(77)).Return(updatedOrder, nil).Once()
+
+		mockRepo.On("UpsertSession", mock.Anything, mock.AnythingOfType("*domain.ChatSession")).Return(nil).Once()
+		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat123",
+			TelegramUserID: 12345,
+			UserName:       "John Doe",
+			Message:        "Envío a Zona Sur por favor",
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "assign_shipping", res.Intent)
+		require.NotNil(t, res.OrderID)
+		assert.Equal(t, int64(77), *res.OrderID)
+		assert.Contains(t, res.Reply, "🚚 Envío actualizado. Nuevo Total: 165 Bs.")
+
+		mockSalesSvc.AssertExpectations(t)
+		mockZones.AssertExpectations(t)
+	})
+
+	t.Run("Fase 3 <asignar_zona> Handles Invalid Zone Gracefully", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockZones := new(MockZoneCoordinator)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithShippingService(mockZones),
+		)
+
+		customer := createCustomer(1, 12345, "John Doe")
+		session := createSession(1, 1, 1)
+		zoneID := int64(999)
+		aiResult := &ai.ProcessResult{
+			Reply:        "Calculando envío.",
+			Intent:       "assign_shipping",
+			AssignZoneID: &zoneID,
+			ModelUsed:    "deepseek-chat",
+		}
+		openOrder := &domain.Order{ID: 77, StoreID: 1, CustomerID: 1, Status: domain.OrderStatusPendingPayment}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockZones.On("ListStoreZones", mock.Anything, int64(1)).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
+		mockSalesSvc.On("GetLatestOpenOrderByCustomer", mock.Anything, int64(1), int64(1)).Return(openOrder, nil).Once()
+		mockZones.On("AssignZoneToOrder", mock.Anything, int64(1), int64(77), int64(999)).Return(shipping.ErrZoneNotFound).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.AnythingOfType("*domain.ChatSession")).Return(nil).Once()
+		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat123",
+			TelegramUserID: 12345,
+			UserName:       "John Doe",
+			Message:        "Envío a Marte",
+		})
+
+		require.NoError(t, err)
+		assert.Contains(t, res.Reply, "⚠️ La zona de envío seleccionada no es válida.")
 	})
 
 	t.Run("Customer Upsert Error", func(t *testing.T) {
@@ -344,7 +721,8 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Hello", mock.Anything).Return(nil, errors.New("ai service unavailable")).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(nil, errors.New("ai service unavailable")).Once()
 
 		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
 			StoreID:        1,
@@ -378,7 +756,8 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Hello", mock.Anything).Return(aiResult, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockRepo.On("UpsertSession", mock.Anything, mock.AnythingOfType("*domain.ChatSession")).Return(errors.New("db error")).Once()
 
 		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
@@ -413,7 +792,8 @@ func TestChatService_ProcessMessage(t *testing.T) {
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
 		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(session, nil).Once()
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Hello", mock.Anything).Return(aiResult, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(1), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
 			return s.ID == 1 && s.CurrentStep != nil && *s.CurrentStep == "unknown"
 		})).Return(nil).Once()
@@ -427,7 +807,6 @@ func TestChatService_ProcessMessage(t *testing.T) {
 			Message:        "Hello",
 		})
 
-		// Should succeed even though logging failed
 		assert.NoError(t, err)
 		assert.NotNil(t, res)
 		assert.Equal(t, "Hello", res.Reply)
@@ -439,7 +818,7 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockSalesSvc.AssertExpectations(t)
 	})
 
-	t.Run("New Session Created When None Exists", func(t *testing.T) {
+	t.Run("New Session Created With GENERAL Flow When None Exists", func(t *testing.T) {
 		mockRepo := new(MockChatRepository)
 		mockCustomerSvc := new(MockCustomerService)
 		mockAIProvider := new(MockAIProvider)
@@ -451,10 +830,12 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		aiResult := createAIResult("Hello", "unknown")
 
 		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(12345), "John Doe").Return(customer, nil).Once()
-		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(nil, nil).Once() // Returns nil, nil for no session
-		mockAIProvider.On("ProcessMessage", mock.Anything, int64(1), "Hello", mock.Anything).Return(aiResult, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(1)).Return(nil, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
 		mockRepo.On("UpsertSession", mock.Anything, mock.MatchedBy(func(s *domain.ChatSession) bool {
-			return s.StoreID == 1 && s.CustomerID == 1 && s.IsActive && s.CurrentStep != nil && *s.CurrentStep == "unknown"
+			return s.StoreID == 1 && s.CustomerID == 1 && s.IsActive &&
+				s.CurrentFlow != nil && *s.CurrentFlow == chat.DefaultChatFlow &&
+				s.CurrentStep != nil && *s.CurrentStep == "unknown"
 		})).Return(nil).Once()
 		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
 
@@ -474,5 +855,170 @@ func TestChatService_ProcessMessage(t *testing.T) {
 		mockRepo.AssertExpectations(t)
 		mockAIProvider.AssertExpectations(t)
 		mockSalesSvc.AssertExpectations(t)
+	})
+
+	t.Run("Fase 3 <crear_pedido> Without Configured Store QR Appends Seller Prompt", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockCatalog := new(MockCatalogSearcher)
+		mockStoreSvc := new(MockStoreService)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithInventoryService(mockCatalog),
+			chat.WithStoreService(mockStoreSvc),
+		)
+
+		customer := createCustomer(3, 555111, "Lucia")
+		session := createSession(9, 1, 3)
+		store := &domain.Store{ID: 1, Name: "Tienda Sin QR", Currency: "BOB", QRImageURL: nil}
+		prod := domain.Product{ID: 2, StoreID: 1, Name: "Polera Básica", BasePrice: decimal.NewFromInt(80)}
+		variant := &domain.ProductVariant{ID: 22, SKU: ptrString("POL-M"), Product: &prod}
+		createdOrder := &domain.Order{
+			ID:         91,
+			StoreID:    1,
+			CustomerID: 3,
+			Status:     domain.OrderStatusPendingPayment,
+			Subtotal:   decimal.NewFromInt(80),
+			Total:      decimal.NewFromInt(80),
+		}
+
+		aiResult := &ai.ProcessResult{
+			Reply:  "Pedido registrado.",
+			Intent: "confirm_order",
+			OrderItems: []ai.RequestedOrderItem{
+				{SKU: "POL-M", Quantity: 1},
+			},
+			ModelUsed: "deepseek-chat",
+		}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(555111), "Lucia").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(3)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(9), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockStoreSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(store, nil).Once()
+		mockCatalog.On("SearchProductsForAssistant", mock.Anything, int64(1), "Quiero 1 polera M").Return([]domain.Product{prod}, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
+		mockCatalog.On("ResolveVariantForOrder", mock.Anything, int64(1), inventory.VariantMatchParams{SKU: "POL-M"}).Return(variant, nil).Once()
+		mockSalesSvc.On("CreateOrder", mock.Anything, int64(1), mock.AnythingOfType("*domain.Order")).Return(createdOrder, nil).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.AnythingOfType("*domain.ChatSession")).Return(nil).Once()
+		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat-3",
+			TelegramUserID: 555111,
+			UserName:       "Lucia",
+			Message:        "Quiero 1 polera M",
+		})
+
+		require.NoError(t, err)
+		require.NotNil(t, res.OrderID)
+		assert.Equal(t, int64(91), *res.OrderID)
+		assert.Nil(t, res.QRURL)
+		assert.Contains(t, res.Reply, "(Solicita el QR de pago al vendedor)")
+	})
+
+	t.Run("Fase 3 Standalone <qr> Tag Returns Store Static QR", func(t *testing.T) {
+		mockRepo := new(MockChatRepository)
+		mockCustomerSvc := new(MockCustomerService)
+		mockAIProvider := new(MockAIProvider)
+		mockSalesSvc := new(MockSalesService)
+		mockStoreSvc := new(MockStoreService)
+
+		svc := chat.NewService(
+			mockRepo,
+			mockCustomerSvc,
+			mockAIProvider,
+			mockSalesSvc,
+			chat.WithStoreService(mockStoreSvc),
+		)
+
+		customer := createCustomer(4, 777222, "Marco")
+		session := createSession(12, 1, 4)
+		qr := "https://cdn.kallpa.bo/qr-static.png"
+		store := &domain.Store{ID: 1, Name: "Kallpa", Currency: "BOB", QRImageURL: &qr}
+
+		aiResult := &ai.ProcessResult{
+			Reply:           "Aquí tienes nuestro QR de pago.",
+			Intent:          "request_qr",
+			RequestStaticQR: true,
+			ModelUsed:       "deepseek-chat",
+		}
+
+		mockCustomerSvc.On("UpsertCustomerFromTelegram", mock.Anything, int64(1), int64(777222), "Marco").Return(customer, nil).Once()
+		mockRepo.On("GetActiveSession", mock.Anything, int64(1), int64(4)).Return(session, nil).Once()
+		mockRepo.On("ListRecentLogs", mock.Anything, int64(12), chat.DefaultHistoryLimit).Return(nil, nil).Once()
+		mockStoreSvc.On("GetStoreInfo", mock.Anything, int64(1)).Return(store, nil).Once()
+		mockAIProvider.On("ProcessPrompt", mock.Anything, mock.AnythingOfType("*ai.PromptInput")).Return(aiResult, nil).Once()
+		mockRepo.On("UpsertSession", mock.Anything, mock.AnythingOfType("*domain.ChatSession")).Return(nil).Once()
+		mockRepo.On("CreateLog", mock.Anything, mock.AnythingOfType("*domain.AiLog")).Return(nil).Once()
+
+		res, err := svc.ProcessMessage(context.Background(), &chat.MessageRequest{
+			StoreID:        1,
+			ChatID:         "chat-4",
+			TelegramUserID: 777222,
+			UserName:       "Marco",
+			Message:        "Pásame tu QR por favor",
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, "request_qr", res.Intent)
+		assert.Nil(t, res.OrderID)
+		require.NotNil(t, res.QRURL)
+		assert.Equal(t, qr, *res.QRURL)
+	})
+}
+
+func TestChatFormatters(t *testing.T) {
+	t.Run("FormatCatalogForLLM and FormatDeliveryZonesForLLM", func(t *testing.T) {
+		assert.Equal(t, "No se encontraron productos específicos relacionados con la consulta en el inventario.", chat.FormatCatalogForLLM(nil))
+		assert.Equal(t, "No hay zonas de delivery configuradas.", chat.FormatDeliveryZonesForLLM(nil))
+
+		desc := "Algodón Pima"
+		products := []domain.Product{
+			{
+				ID:          1,
+				Name:        "Camisa Oxford",
+				Description: &desc,
+				BasePrice:   decimal.NewFromFloat(120.5),
+				Variants: []domain.ProductVariant{
+					{ID: 10, SKU: ptrString("CAM-M-BL"), Size: ptrString("M"), Color: ptrString("Blanco"), StockQuantity: 3},
+				},
+			},
+		}
+		catText := chat.FormatCatalogForLLM(products)
+		assert.Contains(t, catText, "Producto: Camisa Oxford")
+		assert.Contains(t, catText, "Descripción: Algodón Pima")
+		assert.Contains(t, catText, "Precio Base: 120.5 Bs.")
+		assert.Contains(t, catText, "  - [CÓDIGO: CAM-M-BL] | Talla: M | Color: Blanco | Precio: 120.5 Bs. | Stock: 3 unidades")
+
+		est := "45 min"
+		zones := []domain.DeliveryZone{
+			{ID: -1, Name: "Recojo en tienda", Price: decimal.Zero, IsActive: true},
+			{ID: 5, Name: "Calacoto", Price: decimal.NewFromInt(15), EstimatedTime: &est, IsActive: true},
+		}
+		zoneText := chat.FormatDeliveryZonesForLLM(zones)
+		assert.Contains(t, zoneText, "ID: -1 | Zona: Recojo en tienda | Costo: 0 Bs. | Tiempo: Inmediato")
+		assert.Contains(t, zoneText, "ID: 5 | Zona: Calacoto | Costo: 15 Bs. | Tiempo: 45 min")
+	})
+
+	t.Run("BuildChatHistoryFromLogs Strips Internal Action Tags From Stored AiResponse", func(t *testing.T) {
+		logs := []domain.AiLog{
+			{
+				UserMessage: ptrString("Hola, soy Ana"),
+				AiResponse:  ptrString(`¡Hola Ana! <memoria>{"full_name":"Ana"}</memoria>`),
+			},
+		}
+		history := chat.BuildChatHistoryFromLogs(logs)
+		require.Len(t, history, 2)
+		assert.Equal(t, "user", history[0].Role)
+		assert.Equal(t, "Hola, soy Ana", history[0].Content)
+		assert.Equal(t, "assistant", history[1].Role)
+		assert.Equal(t, "¡Hola Ana!", history[1].Content)
 	})
 }

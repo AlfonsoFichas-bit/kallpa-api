@@ -4,7 +4,9 @@ import (
 	"context"
 
 	"github.com/stretchr/testify/mock"
+
 	"kallpa-api/internal/domain"
+	"kallpa-api/internal/stores"
 )
 
 type MockStoresService struct {
@@ -23,6 +25,14 @@ func (m *MockStoresService) ListActiveStores(ctx context.Context) ([]domain.Stor
 	args := m.Called(ctx)
 	if args.Get(0) != nil {
 		return args.Get(0).([]domain.Store), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockStoresService) UpdateStore(ctx context.Context, storeID int64, update stores.StoreUpdate) (*domain.Store, error) {
+	args := m.Called(ctx, storeID, update)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Store), args.Error(1)
 	}
 	return nil, args.Error(1)
 }

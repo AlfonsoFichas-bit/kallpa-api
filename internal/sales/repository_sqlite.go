@@ -3,6 +3,7 @@ package sales
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -20,14 +21,18 @@ func NewOrderRepository(db *gorm.DB) *OrderPGRepository {
 	return &OrderPGRepository{db: db}
 }
 
-// ListOrders retrieves orders for a store, optionally filtering by status.
+// ListOrders retrieves orders for a store with items and customer identity preloaded, optionally filtering by status.
 func (r *OrderPGRepository) ListOrders(ctx context.Context, storeID int64, status string) ([]domain.Order, error) {
 	var orders []domain.Order
-	q := r.db.WithContext(ctx).Preload("Customer").Where("store_id = ?", storeID)
-	if status != "" {
-		q = q.Where("status = ?", status)
+	q := r.db.WithContext(ctx).
+		Preload("Items").
+		Preload("Customer.TelegramIdentity").
+		Where("store_id = ?", storeID)
+	trimmedStatus := strings.TrimSpace(status)
+	if trimmedStatus != "" && !strings.EqualFold(trimmedStatus, "all") {
+		q = q.Where("status = ?", trimmedStatus)
 	}
-	err := q.Order("created_at DESC").Find(&orders).Error
+	err := q.Order("created_at DESC, id DESC").Find(&orders).Error
 	return orders, err
 }
 
@@ -76,12 +81,12 @@ func (r *OrderPGRepository) CreateOrder(ctx context.Context, order *domain.Order
 	})
 }
 
-// GetByID retrieves a specific order with its items and customer.
+// GetByID retrieves a specific order with its items and customer identity.
 func (r *OrderPGRepository) GetByID(ctx context.Context, storeID, orderID int64) (*domain.Order, error) {
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Preload("Items").
-		Preload("Customer").
+		Preload("Customer.TelegramIdentity").
 		Where("store_id = ? AND id = ?", storeID, orderID).
 		First(&order).Error
 
@@ -109,9 +114,9 @@ func (r *OrderPGRepository) UpdateStatus(ctx context.Context, storeID, orderID i
 	return nil
 }
 
-// Update saves an existing order.
+// Update saves an existing order's scalar columns without cascading into preloaded associations.
 func (r *OrderPGRepository) Update(ctx context.Context, order *domain.Order) error {
-	return r.db.WithContext(ctx).Save(order).Error
+	return r.db.WithContext(ctx).Omit("Items", "Customer").Save(order).Error
 }
 
 // FindLatestDraftByCustomer finds the most recent draft order for a given customer.
@@ -119,7 +124,7 @@ func (r *OrderPGRepository) FindLatestDraftByCustomer(ctx context.Context, store
 	var order domain.Order
 	err := r.db.WithContext(ctx).
 		Where("store_id = ? AND customer_id = ? AND status = ?", storeID, customerID, domain.OrderStatusDraft).
-		Order("created_at DESC").
+		Order("created_at DESC, id DESC").
 		First(&order).Error
 
 	if err != nil {
@@ -129,6 +134,82 @@ func (r *OrderPGRepository) FindLatestDraftByCustomer(ctx context.Context, store
 		return nil, err
 	}
 	return &order, nil
+}
+
+// FindLatestOpenByCustomer finds the most recent open order for a customer in a store,
+// prioritizing pending_payment orders first with fallback to draft orders.
+func (r *OrderPGRepository) FindLatestOpenByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+	var order domain.Order
+	err := r.db.WithContext(ctx).
+		Preload("Items").
+		Preload("Customer").
+		Where(
+			"store_id = ? AND customer_id = ? AND status IN ?",
+			storeID,
+			customerID,
+			[]domain.OrderStatus{domain.OrderStatusDraft, domain.OrderStatusPendingPayment},
+		).
+		Order("CASE WHEN status = 'pending_payment' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC").
+		First(&order).Error
+
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &order, nil
+}
+
+// ConfirmPayment atomically marks an order as paid, stores an optional payment proof URL,
+// increments the customer's LTV by the order total, and promotes the customer status to "active".
+func (r *OrderPGRepository) ConfirmPayment(ctx context.Context, storeID, orderID int64, proofURL string) (*domain.Order, error) {
+	var confirmed *domain.Order
+
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var order domain.Order
+		if err := tx.Preload("Items").Where("store_id = ? AND id = ?", storeID, orderID).First(&order).Error; err != nil {
+			return err
+		}
+
+		alreadyPaid := order.Status == domain.OrderStatusPaid
+		order.Status = domain.OrderStatusPaid
+		if proofURL != "" {
+			order.PaymentProofURL = &proofURL
+		}
+		if order.PaymentMethod == nil {
+			pm := domain.PaymentMethodQRTransfer
+			order.PaymentMethod = &pm
+		}
+
+		if err := tx.Save(&order).Error; err != nil {
+			return err
+		}
+
+		var customer domain.Customer
+		if err := tx.Where("store_id = ? AND id = ?", storeID, order.CustomerID).First(&customer).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		} else {
+			if !alreadyPaid {
+				customer.LTV = customer.LTV.Add(order.Total)
+			}
+			customer.Status = "active"
+			if err := tx.Save(&customer).Error; err != nil {
+				return err
+			}
+			order.Customer = &customer
+		}
+
+		confirmed = &order
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return confirmed, nil
 }
 
 // FindByIdempotencyKey checks if an order already exists with the given key.

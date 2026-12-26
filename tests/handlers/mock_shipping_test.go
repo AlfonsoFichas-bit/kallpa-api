@@ -25,8 +25,23 @@ func (m *MockShippingService) AssignZoneToOrder(ctx context.Context, storeID, or
 	return args.Error(0)
 }
 
-func (m *MockShippingService) CreateZone(ctx context.Context, storeID int64, name string, price decimal.Decimal) (*domain.DeliveryZone, error) {
-	args := m.Called(ctx, storeID, name, price)
+func (m *MockShippingService) AssignZoneToOrderWithAddress(
+	ctx context.Context,
+	storeID, orderID, zoneID int64,
+	shippingAddress *string,
+) error {
+	args := m.Called(ctx, storeID, orderID, zoneID, shippingAddress)
+	return args.Error(0)
+}
+
+func (m *MockShippingService) CreateZone(
+	ctx context.Context,
+	storeID int64,
+	name string,
+	price decimal.Decimal,
+	estimatedTime *string,
+) (*domain.DeliveryZone, error) {
+	args := m.Called(ctx, storeID, name, price, estimatedTime)
 	if args.Get(0) != nil {
 		return args.Get(0).(*domain.DeliveryZone), args.Error(1)
 	}

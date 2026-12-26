@@ -54,21 +54,21 @@ func TestIntegration_SalesShippingFlow(t *testing.T) {
 	if len(zones) != 2 {
 		t.Errorf("expected 2 zones (1 virtual, 1 real), got %d", len(zones))
 	}
+	if len(zones) > 0 && zones[0].ID == -1 {
+		if zones[0].EstimatedTime == nil || *zones[0].EstimatedTime != "Inmediato" {
+			t.Errorf("expected virtual pickup EstimatedTime 'Inmediato', got %v", zones[0].EstimatedTime)
+		}
+	}
 
 	// 2. Create Order
 	variantID := product.Variants[0].ID
 	createReq := sales.CreateOrderRequest{
 		CustomerID: customer.ID,
 		Items: []sales.CreateOrderItem{
-			{ProductVariantID: variantID, Quantity: 2}, // Assuming the handler currently relies on unit prices being set; wait, our handler doesn't set UnitPrice!
+			{ProductVariantID: variantID, Quantity: 2},
 		},
 	}
 
-	// Because our handler currently doesn't fetch UnitPrice from the DB and maps it directly,
-	// for the integration test to pass we might need to modify the handler to fetch it,
-	// or we mock the request to not care about totals right now.
-	// Actually, the requirements explicitly say: "Compute subtotal = sum(line totals), total = subtotal + delivery_cost."
-	// Let's rely on what we implemented and test the stock deduction.
 	body, _ := json.Marshal(createReq)
 	req = httptest.NewRequest(http.MethodPost, "/v1/orders", bytes.NewReader(body))
 	req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
@@ -116,9 +116,11 @@ func TestIntegration_SalesShippingFlow(t *testing.T) {
 		t.Errorf("expected stock to remain 8 for idempotent request, got %d", updatedVariant.StockQuantity)
 	}
 
-	// 4. Assign Shipping Zone
+	// 4. Assign Shipping Zone With Shipping Address
+	shippingAddr := "Av. Arce #2140, Sopocachi"
 	assignReq := shipping.AssignZoneRequest{
-		ZoneID: zone.ID,
+		ZoneID:          zone.ID,
+		ShippingAddress: &shippingAddr,
 	}
 	assignBody, _ := json.Marshal(assignReq)
 	req = httptest.NewRequest(http.MethodPost, "/v1/orders/"+strconv.FormatInt(order.ID, 10)+"/shipping", bytes.NewReader(assignBody))
@@ -131,7 +133,7 @@ func TestIntegration_SalesShippingFlow(t *testing.T) {
 		t.Fatalf("expected 200 for shipping assignment, got %d. Body: %s", rec.Code, rec.Body.String())
 	}
 
-	// Get Order and Verify Totals Recalculation
+	// Get Order and Verify Totals, DeliveryZoneID, and ShippingAddress Persistence
 	req = httptest.NewRequest(http.MethodGet, "/v1/orders/"+strconv.FormatInt(order.ID, 10), nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec = httptest.NewRecorder()
@@ -146,9 +148,13 @@ func TestIntegration_SalesShippingFlow(t *testing.T) {
 	if !fetchedOrder.DeliveryCost.Equal(zone.Price) {
 		t.Errorf("expected delivery cost %s, got %s", zone.Price, fetchedOrder.DeliveryCost)
 	}
+	if fetchedOrder.DeliveryZoneID == nil || *fetchedOrder.DeliveryZoneID != zone.ID {
+		t.Errorf("expected delivery_zone_id %d, got %v", zone.ID, fetchedOrder.DeliveryZoneID)
+	}
+	if fetchedOrder.ShippingAddress == nil || *fetchedOrder.ShippingAddress != shippingAddr {
+		t.Errorf("expected shipping_address %q, got %v", shippingAddr, fetchedOrder.ShippingAddress)
+	}
 
-	// We now hydrate unit prices properly in the sales service.
-	// We bought 2 items of Test Quinoa. Base price is 50. TotalLine = 2 * 50 = 100.
 	// Subtotal is 100. Total = 100 + 10 (Delivery) = 110.
 	expectedTotal := decimal.NewFromInt(110)
 	if !fetchedOrder.Total.Equal(expectedTotal) {

@@ -9,7 +9,9 @@ import (
 // MetricsResponse represents the calculated dashboard metrics.
 type MetricsResponse struct {
 	TotalIncome   decimal.Decimal `json:"total_income"`
+	SalesToday    decimal.Decimal `json:"sales_today"`
 	PendingOrders int64           `json:"pending_orders"`
+	LowStockCount int64           `json:"low_stock_count"`
 }
 
 // Service defines business operations for the dashboard.
@@ -35,6 +37,8 @@ func (s *service) GetDashboardMetrics(ctx context.Context, storeID int64) (*Metr
 
 	return &MetricsResponse{
 		TotalIncome:   decimal.NewFromFloat(result.TotalIncome),
+		SalesToday:    decimal.NewFromFloat(result.SalesToday),
 		PendingOrders: result.PendingOrders,
+		LowStockCount: result.LowStockCount,
 	}, nil
 }

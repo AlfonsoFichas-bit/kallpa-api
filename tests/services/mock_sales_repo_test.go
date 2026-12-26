@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/stretchr/testify/mock"
+	"kallpa-api/internal/customers"
 	"kallpa-api/internal/domain"
 )
 
@@ -49,8 +50,24 @@ func (m *MockOrderRepository) FindLatestDraftByCustomer(ctx context.Context, sto
 	return nil, args.Error(1)
 }
 
+func (m *MockOrderRepository) FindLatestOpenByCustomer(ctx context.Context, storeID, customerID int64) (*domain.Order, error) {
+	args := m.Called(ctx, storeID, customerID)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Order), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
 func (m *MockOrderRepository) FindByIdempotencyKey(ctx context.Context, storeID int64, key string) (*domain.Order, error) {
 	args := m.Called(ctx, storeID, key)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Order), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockOrderRepository) ConfirmPayment(ctx context.Context, storeID, orderID int64, proofURL string) (*domain.Order, error) {
+	args := m.Called(ctx, storeID, orderID, proofURL)
 	if args.Get(0) != nil {
 		return args.Get(0).(*domain.Order), args.Error(1)
 	}
@@ -92,6 +109,14 @@ func (m *MockCustomerRepository) ListByStore(ctx context.Context, storeID int64,
 
 func (m *MockCustomerRepository) GetByID(ctx context.Context, storeID, customerID int64) (*domain.Customer, error) {
 	args := m.Called(ctx, storeID, customerID)
+	if args.Get(0) != nil {
+		return args.Get(0).(*domain.Customer), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+
+func (m *MockCustomerRepository) UpdateProfile(ctx context.Context, storeID, customerID int64, update customers.ProfileUpdate) (*domain.Customer, error) {
+	args := m.Called(ctx, storeID, customerID, update)
 	if args.Get(0) != nil {
 		return args.Get(0).(*domain.Customer), args.Error(1)
 	}

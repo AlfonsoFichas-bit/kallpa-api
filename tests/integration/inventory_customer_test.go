@@ -181,11 +181,11 @@ func TestIntegration_CustomerFlow(t *testing.T) {
 		t.Errorf("expected customer count to be 1, got %d", count)
 	}
 
-	// Verify name updated
+	// An enriched FullName (different from the Telegram FirstName) is preserved on Telegram upsert
 	var updatedCust domain.Customer
 	testDB.First(&updatedCust)
-	if *updatedCust.FullName != "Test Cust Updated" {
-		t.Errorf("expected name to be updated")
+	if *updatedCust.FullName != "Test Cust" {
+		t.Errorf("expected enriched name to be preserved, got %q", *updatedCust.FullName)
 	}
 
 	// 3. Upsert Customer (New)

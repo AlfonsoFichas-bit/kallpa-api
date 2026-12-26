@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -21,12 +22,42 @@ type Config struct {
 	IdleTimeout       time.Duration
 	RateLimitRequests int
 	RateLimitWindow   time.Duration
+	AIProvider        string
+	AIAPIKey          string
+	AIBaseURL         string
+	AIModel           string
+	AITimeout         time.Duration
+	TelegramBaseURL   string
 }
 
 // Load retrieves configuration from environment variables and an optional .env file.
 func Load() *Config {
 	// Try to load .env file, ignore error if it doesn't exist
 	_ = godotenv.Load()
+
+	aiAPIKey := strings.TrimSpace(GetEnv("AI_API_KEY", ""))
+	if aiAPIKey == "" {
+		aiAPIKey = strings.TrimSpace(GetEnv("DEEPSEEK_API_KEY", ""))
+	}
+
+	aiBaseURL := strings.TrimSpace(GetEnv("AI_BASE_URL", ""))
+	if aiBaseURL == "" {
+		aiBaseURL = strings.TrimSpace(GetEnv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"))
+	}
+
+	aiModel := strings.TrimSpace(GetEnv("AI_MODEL", ""))
+	if aiModel == "" {
+		aiModel = strings.TrimSpace(GetEnv("DEEPSEEK_MODEL", "deepseek-chat"))
+	}
+
+	aiProvider := strings.ToLower(strings.TrimSpace(GetEnv("AI_PROVIDER", "")))
+	if aiProvider == "" {
+		if aiAPIKey != "" {
+			aiProvider = "deepseek"
+		} else {
+			aiProvider = "dummy"
+		}
+	}
 
 	cfg := &Config{
 		DBName:            GetEnv("DB_NAME", "kallpa.db"),
@@ -39,6 +70,12 @@ func Load() *Config {
 		IdleTimeout:       GetEnvDuration("IDLE_TIMEOUT", 60*time.Second),
 		RateLimitRequests: GetEnvInt("RATE_LIMIT_REQUESTS", 100),
 		RateLimitWindow:   GetEnvDuration("RATE_LIMIT_WINDOW", time.Minute),
+		AIProvider:        aiProvider,
+		AIAPIKey:          aiAPIKey,
+		AIBaseURL:         aiBaseURL,
+		AIModel:           aiModel,
+		AITimeout:         GetEnvDuration("AI_TIMEOUT", 25*time.Second),
+		TelegramBaseURL:   strings.TrimRight(strings.TrimSpace(GetEnv("TELEGRAM_BASE_URL", "https://api.telegram.org")), "/"),
 	}
 
 	if cfg.JWTSecret == "" {

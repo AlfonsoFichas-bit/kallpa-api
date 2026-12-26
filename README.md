@@ -67,6 +67,26 @@ curl http://localhost:8080/ready
 
 Respuesta esperada: `{"status":"ok"}` en `/health` y `{"status":"ready"}` en `/ready`.
 
+## Cuenta de prueba (seeder)
+
+Para crear una tienda demo y una cuenta con la que probar el login, ejecuta el seeder idempotente:
+
+```bash
+make seed
+# o: go run ./cmd/seed
+```
+
+Variables por defecto:
+
+| Cuenta / tienda | Valor por defecto |
+|---|---|
+| Tienda | `Tienda Demo` (slug `demo`) |
+| Nombre | `Administrador Demo` |
+| Email / contraseña | `admin@kallpa.local` / `admin1234` |
+| Rol | `store_owner` asociado a la tienda demo |
+
+El seeder aplica las migraciones automáticamente, no duplica registros si ya existen y se puede configurar con `SEED_STORE_NAME`, `SEED_STORE_SLUG`, `SEED_ADMIN_NAME`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` y `SEED_ADMIN_PHONE`.
+
 ## Configuración
 
 Variables de entorno (o `.env`):

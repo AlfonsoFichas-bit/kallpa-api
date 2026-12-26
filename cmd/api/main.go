@@ -13,7 +13,6 @@ import (
 
 	"kallpa-api/internal/app"
 	"kallpa-api/internal/config"
-	kallpadomain "kallpa-api/internal/domain"
 	"kallpa-api/internal/platform/db"
 	"kallpa-api/internal/platform/logger"
 )
@@ -37,20 +36,7 @@ func main() {
 	}
 	slog.Info("Database connected", "db_name", cfg.DBName)
 
-	if err := database.AutoMigrate(
-		&kallpadomain.User{},
-		&kallpadomain.Product{},
-		&kallpadomain.ProductVariant{},
-		&kallpadomain.TelegramIdentity{},
-		&kallpadomain.Customer{},
-		&kallpadomain.Order{},
-		&kallpadomain.OrderItem{},
-		&kallpadomain.DeliveryZone{},
-		&kallpadomain.ChatSession{},
-		&kallpadomain.AiLog{},
-		&kallpadomain.Notification{},
-		&kallpadomain.Store{},
-	); err != nil {
+	if err := db.Migrate(database); err != nil {
 		log.Fatalf("Database migration failed: %v", err)
 	}
 

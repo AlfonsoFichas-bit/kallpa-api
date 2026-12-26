@@ -4,6 +4,9 @@ build:
 run:
 	go run ./cmd/api
 
+seed:
+	go run ./cmd/seed
+
 test:
 	go test ./...
 
@@ -19,4 +22,4 @@ lint:
 fmt:
 	go fmt ./...
 
-.PHONY: build run test test-race test-coverage lint fmt
+.PHONY: build run seed test test-race test-coverage lint fmt
